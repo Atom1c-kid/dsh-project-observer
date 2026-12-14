@@ -1,6 +1,7 @@
 {
   "meta": {
     "title": "Project Observer",
+    "detail": "docs/DETAIL.md",
     "description": "Project Observer is an independent, separate-context project observer for long tasks in DeepSeek Harness. It reads only project artifacts (files and outcomes, never user requests, chat history or tool transcripts), records an evidence-based progress assessment with validated file references, and hands a grounded briefing to a new conversation when context pressure or compaction calls for a handoff. Enable it when adding a workspace, or from the Project Observer guide entry in the right sidebar. Its observed understanding, estimated progress, confidence, milestones, recommended next steps, key files, risks, recent artifact changes and context-pressure status appear in a dedicated right-sidebar tab. It adds one auxiliary model request only for the first baseline, when project files change, or on manual refresh; that request sends file listings, change summaries and bounded text excerpts to the selected model route (never user messages or chat history). Observer memory is stored locally at $DSH_HOME/state/project-observer/state.json; turning the switch off stops observation and model calls for that workspace while keeping the local memory."
   }
 }

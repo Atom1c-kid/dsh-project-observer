@@ -1,9 +1,17 @@
 {
   "name": "dsh-project-observer",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "description": "Project Observer — a separate-context project observer for DeepSeek Harness that records artifact progress and hands a grounded, evidence-based briefing to new conversations.",
   "type": "module",
   "license": "MIT",
+  "homepage": "https://atom1c-kid.github.io/dsh-project-observer/",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/Atom1c-kid/dsh-project-observer.git"
+  },
+  "bugs": {
+    "url": "https://github.com/Atom1c-kid/dsh-project-observer/issues"
+  },
   "keywords": [
     "deepseek-harness",
     "dsh",
@@ -15,7 +23,7 @@
   ],
   "scripts": {
     "verify": "node scripts/verify.mjs",
-    "test": "node --test test/host.test.mjs test/client.test.mjs test/compat.test.mjs",
+    "test": "node --test test/host.test.mjs test/client.test.mjs test/compat.test.mjs test/site.test.mjs",
     "check": "npm run verify && npm test",
     "check:dsh": "node scripts/check-dsh-compat.mjs"
   },
@@ -32,6 +40,7 @@
     "cordis.patch.yml",
     "locale/*.json",
     "docs",
+    "site",
     "icon.svg",
     "README.md",
     "README.zh.md",

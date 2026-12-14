@@ -1,0 +1,128 @@
+<svg width="640" height="300" viewBox="0 0 640 300" fill="none" xmlns="http://www.w3.org/2000/svg" role="img" aria-labelledby="po-title po-desc">
+  <title id="po-title">Project Observer</title>
+  <desc id="po-desc">Project artifacts are observed through a separate lens into a right-sidebar panel showing progress, understanding, next steps, and a ready handoff.</desc>
+  <defs>
+    <linearGradient id="po-bg" x1="0" y1="0" x2="640" y2="300" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#0B1C2E"/>
+      <stop offset="0.56" stop-color="#10305B"/>
+      <stop offset="1" stop-color="#0B4B55"/>
+    </linearGradient>
+    <radialGradient id="po-glow" cx="0" cy="0" r="1" gradientUnits="userSpaceOnUse" gradientTransform="translate(545 38) rotate(125) scale(245 215)">
+      <stop stop-color="#4A7BE8" stop-opacity="0.5"/>
+      <stop offset="0.6" stop-color="#2F63D4" stop-opacity="0.12"/>
+      <stop offset="1" stop-color="#2F63D4" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="po-halo" cx="0" cy="0" r="1" gradientUnits="userSpaceOnUse" gradientTransform="translate(270 150) rotate(90) scale(76)">
+      <stop stop-color="#7CA4FF" stop-opacity="0.3"/>
+      <stop offset="1" stop-color="#7CA4FF" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="po-bar" x1="420" y1="111" x2="518" y2="111" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#5B8CFF"/>
+      <stop offset="1" stop-color="#3ED1BE"/>
+    </linearGradient>
+    <pattern id="po-dots" width="17" height="17" patternUnits="userSpaceOnUse">
+      <circle cx="1.5" cy="1.5" r="1" fill="#C7DAFF" fill-opacity="0.5"/>
+    </pattern>
+  </defs>
+
+  <rect width="640" height="300" rx="26" fill="url(#po-bg)"/>
+  <rect width="640" height="300" rx="26" fill="url(#po-glow)"/>
+  <path d="M332 28H586C598 28 608 38 608 50V136H332V28Z" fill="url(#po-dots)" opacity="0.34"/>
+  <circle cx="270" cy="150" r="96" stroke="#A9C4FF" stroke-opacity="0.1"/>
+  <circle cx="270" cy="150" r="74" stroke="#A9C4FF" stroke-opacity="0.16"/>
+  <circle cx="270" cy="150" r="74" fill="url(#po-halo)"/>
+
+  <!-- Observation paths from artifacts to the observer and on to the panel -->
+  <path d="M164 79C192 79 196 112 210 128" stroke="#A9C4FF" stroke-opacity="0.5" stroke-width="1.5" stroke-linecap="round" stroke-dasharray="1 6"/>
+  <path d="M176 130C192 134 196 142 204 146" stroke="#A9C4FF" stroke-opacity="0.5" stroke-width="1.5" stroke-linecap="round" stroke-dasharray="1 6"/>
+  <path d="M156 184C188 184 194 166 206 160" stroke="#A9C4FF" stroke-opacity="0.5" stroke-width="1.5" stroke-linecap="round" stroke-dasharray="1 6"/>
+  <path d="M338 132C356 128 360 110 374 100C384 93 392 92 402 92" stroke="#A9C4FF" stroke-opacity="0.5" stroke-width="1.5" stroke-linecap="round" stroke-dasharray="1 6"/>
+  <circle cx="270" cy="150" r="4" fill="#EAF3FF"/>
+  <circle cx="242" cy="102" r="2.2" fill="#A9C4FF" fill-opacity="0.7"/>
+  <circle cx="318" cy="188" r="2.6" fill="#4AD6C4" fill-opacity="0.75"/>
+  <circle cx="200" cy="194" r="1.8" fill="#F5C15B" fill-opacity="0.8"/>
+
+  <!-- Artifact cards (no text, shared across locales) -->
+  <g transform="rotate(-3 103 80)">
+    <rect x="37" y="58" width="130" height="44" rx="11" fill="#07131F" fill-opacity="0.42" stroke="#FFFFFF" stroke-opacity="0.15"/>
+    <rect x="48" y="69" width="15" height="18" rx="4" fill="#5B8CFF" fill-opacity="0.2" stroke="#9DB9FF" stroke-width="1.2"/>
+    <path d="M52 74.5H59M52 79H57" stroke="#C7DAFF" stroke-width="1.3" stroke-linecap="round"/>
+    <rect x="72" y="70" width="54" height="5.5" rx="2.75" fill="#EAF2FF" fill-opacity="0.82"/>
+    <rect x="72" y="80" width="76" height="4" rx="2" fill="#FFFFFF" fill-opacity="0.25"/>
+    <rect x="72" y="88.5" width="44" height="4" rx="2" fill="#FFFFFF" fill-opacity="0.16"/>
+    <circle cx="155" cy="80" r="7" fill="#55D6C5" fill-opacity="0.16"/>
+    <path d="M151.8 80.2L154.2 82.4L158.4 77.8" stroke="#7CE4D6" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>
+  </g>
+  <g transform="rotate(2 122 132)">
+    <rect x="55" y="109" width="134" height="44" rx="11" fill="#07131F" fill-opacity="0.46" stroke="#FFFFFF" stroke-opacity="0.17"/>
+    <rect x="67" y="120" width="15" height="18" rx="4" fill="#3ED1BE" fill-opacity="0.18" stroke="#7CE4D6" stroke-width="1.2"/>
+    <path d="M71 125.5H78M71 130H76" stroke="#C7F5EE" stroke-width="1.3" stroke-linecap="round"/>
+    <rect x="91" y="121" width="58" height="5.5" rx="2.75" fill="#EAF2FF" fill-opacity="0.82"/>
+    <rect x="91" y="131" width="78" height="4" rx="2" fill="#FFFFFF" fill-opacity="0.25"/>
+    <rect x="91" y="139.5" width="52" height="4" rx="2" fill="#FFFFFF" fill-opacity="0.16"/>
+    <circle cx="174" cy="131" r="7" fill="#5B8CFF" fill-opacity="0.2"/>
+    <path d="M174 127.2V134.8M170.2 131H177.8" stroke="#A9C4FF" stroke-width="1.5" stroke-linecap="round"/>
+  </g>
+  <g transform="rotate(-1.5 106 186)">
+    <rect x="40" y="164" width="132" height="44" rx="11" fill="#07131F" fill-opacity="0.44" stroke="#FFFFFF" stroke-opacity="0.15"/>
+    <rect x="51" y="175" width="15" height="18" rx="4" fill="#F5C15B" fill-opacity="0.18" stroke="#F5C15B" stroke-width="1.2"/>
+    <path d="M55 180.5H62M55 185H60" stroke="#FBE3B3" stroke-width="1.3" stroke-linecap="round"/>
+    <rect x="75" y="176" width="50" height="5.5" rx="2.75" fill="#EAF2FF" fill-opacity="0.82"/>
+    <rect x="75" y="186" width="74" height="4" rx="2" fill="#FFFFFF" fill-opacity="0.25"/>
+    <rect x="75" y="194.5" width="38" height="4" rx="2" fill="#FFFFFF" fill-opacity="0.16"/>
+    <circle cx="155" cy="186" r="7" fill="#F5C15B" fill-opacity="0.18"/>
+    <path d="M155 182.4V186.2L157.6 188.2" stroke="#F6D28A" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
+  </g>
+
+  <!-- Observer eye emblem -->
+  <g transform="translate(270 150) scale(2.9) translate(-18 -18)">
+    <path d="M6 18C9.1 13.25 13.15 10.8 18 10.8C22.85 10.8 26.9 13.25 30 18C26.9 22.75 22.85 25.2 18 25.2C13.15 25.2 9.1 22.75 6 18Z" stroke="#A9C4FF" stroke-width="0.82" stroke-linecap="round" stroke-linejoin="round"/>
+    <circle cx="18" cy="18" r="4.8" stroke="#A9C4FF" stroke-opacity="0.38" stroke-width="0.78"/>
+    <path d="M18 13.2A4.8 4.8 0 0 1 21.88 20.82" stroke="#4AD6C4" stroke-width="0.92" stroke-linecap="round"/>
+    <circle cx="18" cy="18" r="1.55" fill="#EAF3FF"/>
+  </g>
+
+  <!-- Right-sidebar result panel -->
+  <rect x="404" y="43" width="190" height="222" rx="19" fill="#06111E" fill-opacity="0.35"/>
+  <rect x="404" y="40" width="190" height="222" rx="19" fill="#F7FAFF" stroke="#FFFFFF" stroke-width="1.2"/>
+  <rect x="404" y="40" width="190" height="42" rx="19" fill="#FFFFFF" fill-opacity="0.8"/>
+  <rect x="404" y="62" width="190" height="20" fill="#FFFFFF" fill-opacity="0.0"/>
+
+  <g transform="translate(425 62) scale(0.92) translate(-18 -18)">
+    <path d="M6 18C9.1 13.25 13.15 10.8 18 10.8C22.85 10.8 26.9 13.25 30 18C26.9 22.75 22.85 25.2 18 25.2C13.15 25.2 9.1 22.75 6 18Z" stroke="#2F63D4" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/>
+    <circle cx="18" cy="18" r="4.8" stroke="#2F63D4" stroke-opacity="0.28" stroke-width="2.1"/>
+    <path d="M18 13.2A4.8 4.8 0 0 1 21.88 20.82" stroke="#0E8F80" stroke-width="2.4" stroke-linecap="round"/>
+    <circle cx="18" cy="18" r="1.55" fill="#1E3A6E"/>
+  </g>
+  <rect x="447" y="58" width="58" height="6" rx="3" fill="#142941" fill-opacity="0.82"/>
+  <rect x="447" y="69" width="34" height="3.5" rx="1.75" fill="#62778F" fill-opacity="0.5"/>
+  <rect x="536" y="55" width="44" height="17" rx="8.5" fill="#E2F6F2"/>
+  <circle cx="545" cy="63.5" r="2.6" fill="#0E8F80"/>
+  <rect x="551" y="61.8" width="22" height="3.4" rx="1.7" fill="#0E8F80" fill-opacity="0.65"/>
+  <path d="M420 85H578" stroke="#D9E3F0" stroke-width="1"/>
+
+  <rect x="420" y="96" width="48" height="5" rx="2.5" fill="#5D7085" fill-opacity="0.6"/>
+  <rect x="552" y="95.5" width="26" height="6" rx="3" fill="#1F4DB8" fill-opacity="0.72"/>
+  <rect x="420" y="108" width="158" height="6" rx="3" fill="#E1E9F4"/>
+  <rect x="420" y="108" width="102" height="6" rx="3" fill="url(#po-bar)"/>
+  <rect x="420" y="121" width="70" height="3.6" rx="1.8" fill="#62778F" fill-opacity="0.45"/>
+
+  <rect x="420" y="136" width="60" height="4.6" rx="2.3" fill="#5D7085" fill-opacity="0.58"/>
+  <circle cx="423" cy="153" r="2.2" fill="#0E8F80"/>
+  <rect x="430" y="150.6" width="118" height="4.4" rx="2.2" fill="#2D4258" fill-opacity="0.46"/>
+  <circle cx="423" cy="165" r="2.2" fill="#0E8F80"/>
+  <rect x="430" y="162.6" width="92" height="4.4" rx="2.2" fill="#2D4258" fill-opacity="0.46"/>
+
+  <rect x="418" y="177" width="162" height="42" rx="10" fill="#E9F0FF" stroke="#2F63D4" stroke-opacity="0.16"/>
+  <rect x="429" y="185" width="50" height="4" rx="2" fill="#2F63D4" fill-opacity="0.55"/>
+  <rect x="429" y="194" width="114" height="4.4" rx="2.2" fill="#1B3350" fill-opacity="0.56"/>
+  <rect x="429" y="204" width="54" height="10" rx="4" fill="#FFFFFF" stroke="#2F63D4" stroke-opacity="0.24"/>
+  <rect x="434" y="206.7" width="7" height="5.6" rx="1.4" fill="none" stroke="#2F63D4" stroke-width="1" stroke-opacity="0.65"/>
+  <rect x="444" y="207" width="31" height="3.2" rx="1.6" fill="#2F63D4" fill-opacity="0.58"/>
+
+  <rect x="418" y="225" width="162" height="27" rx="9" fill="#FFF3DF" stroke="#BD7A0E" stroke-opacity="0.26"/>
+  <rect x="425" y="231.5" width="14" height="14" rx="4" fill="#BD7A0E" fill-opacity="0.17"/>
+  <path d="M430 236.5H434M432 234.5L434 236.5L432 238.5" stroke="#A46709" stroke-width="1.2" stroke-linecap="round" stroke-linejoin="round"/>
+  <rect x="445" y="233" width="40" height="4.4" rx="2.2" fill="#142941" fill-opacity="0.7"/>
+  <rect x="445" y="240.2" width="64" height="3.4" rx="1.7" fill="#62778F" fill-opacity="0.55"/>
+</svg>

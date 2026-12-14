@@ -2,11 +2,22 @@
 
 > 面向 DeepSeek Harness（DSH）复杂长任务的独立上下文项目观测者：只读取项目文件产物，形成有文件依据的进展判断，并在上下文将满时把交接摘要交给新对话。
 
-[English](README.md) · **简体中文**
+[English](README.md) · **简体中文** · [中英双语项目主页 ↗](https://atom1c-kid.github.io/dsh-project-observer/?lang=zh)
+
+[![CI](https://github.com/Atom1c-kid/dsh-project-observer/actions/workflows/ci.yml/badge.svg)](https://github.com/Atom1c-kid/dsh-project-observer/actions/workflows/ci.yml)
+[![License: MIT](https://img.shields.io/badge/license-MIT-0B1C2E?style=flat-square)](LICENSE)
+[![DSH ^0.3.0-rc.2](https://img.shields.io/badge/DSH-%5E0.3.0--rc.2-2F63D4?style=flat-square)](docs/COMPATIBILITY.md)
+[![Runtime dependencies: 0](https://img.shields.io/badge/dependencies-0-0E8F80?style=flat-square)](package.json)
+
+<p align="center">
+  <img src="docs/preview.svg" alt="项目观测者把项目文件产物转化为经过校验的交接简报，并展示在 DSH 右侧边栏面板中" width="820">
+</p>
+
+**快速跳转：** [为什么需要它](#为什么需要它) · [功能概览](#功能概览) · [安装](#安装) · [隐私与本地数据](#隐私与本地数据) · [配置](#配置) · [兼容性与版本演进](#兼容性与版本演进) · [已知限制](#已知限制)
 
 - **English name:** Project Observer
 - **包名：** `dsh-project-observer`
-- **版本：** `1.0.0`
+- **版本：** `1.0.1`
 - **DSH 兼容范围：** `^0.3.0-rc.2`（已在 DSH `0.3.0-rc.2` 验证）
 - **许可证：** [MIT](LICENSE)
 - **运行时依赖：** 无
@@ -37,6 +48,7 @@
 | 文件路径 | 相对路径与扫描索引对齐；模型未给出有效关键文件时，自动回退到扫描器选出的代表性/变更文件。 |
 | 本地状态 | `$DSH_HOME/state/project-observer/state.json` 原子写入、防抖落盘；关闭观测保留记忆，删除该文件即彻底清除。 |
 | 版本兼容 | 易变的 DSH Host 接口集中在 `src/dsh-bridge.js`，契约版本在 `src/contract.js`；详见 [docs/COMPATIBILITY.md](docs/COMPATIBILITY.md)。 |
+| 包装与文档 | 中英文 README、支持页内中英文一键切换并可部署到 GitHub Pages 的静态项目主页，以及本地化的 DSH 插件管理详情文档与示意图。 |
 
 ## 环境要求
 
@@ -189,12 +201,21 @@ npm run check:dsh   # 可选的 DSH 兼容性检查（需要本机已安装 DSH�
 在当前 DSH Desktop 环境中，Node 由 DSH 运行时提供：
 
 ```sh
-ELECTRON_RUN_AS_NODE=1 "$DSH_NODE_EXECUTABLE" --test test/host.test.mjs test/client.test.mjs test/compat.test.mjs
+ELECTRON_RUN_AS_NODE=1 "$DSH_NODE_EXECUTABLE" --test test/host.test.mjs test/client.test.mjs test/compat.test.mjs test/site.test.mjs
 ELECTRON_RUN_AS_NODE=1 "$DSH_NODE_EXECUTABLE" scripts/verify.mjs
 ELECTRON_RUN_AS_NODE=1 "$DSH_NODE_EXECUTABLE" scripts/check-dsh-compat.mjs
 ```
 
-测试覆盖：扫描隐私与凭据排除、提示词隔离、路径接地、观测归一化、交接门控/提交/重试、压力、持久化、桥接降级、客户端注册/槽位/自动打开/弹窗契约与中英文一致性。CI 在普通 Node 24 上运行 `npm run check`，不依赖 DSH 桌面应用。
+测试覆盖：扫描隐私与凭据排除、提示词隔离、路径接地、观测归一化、交接门控/提交/重试、压力、持久化、桥接降级、客户端注册/槽位/自动打开/弹窗契约、中英文一致性，以及双语主页的文案对齐与版本元数据。CI 在普通 Node 24 上运行 `npm run check`，不依赖 DSH 桌面应用。
+
+静态项目主页位于 `site/`，无需构建即可本地预览：
+
+```sh
+python3 -m http.server 4173 --directory site
+# 打开 http://127.0.0.1:4173/；可用 ?lang=en 或 ?lang=zh 直接链接到指定语言
+```
+
+推送到 `main` 且改动涉及 `site/` 时，`Docs site` 工作流会把 `site/` 部署到 GitHub Pages。首次使用前，需要在仓库 Settings → Pages → Source 中选择 **GitHub Actions**。
 
 仓库结构：
 
@@ -209,10 +230,11 @@ src/prompt.js          观测提示词、归一化与路径接地
 src/handoff.js         交接快照消息与分段
 src/config.js          配置默认值与边界
 src/util.js            公共工具
-locale/                中/英文插件元数据
-docs/                  设计、兼容性
+locale/                中/英文插件元数据（标题、描述、详情文档）
+docs/                  设计、兼容性、本地化详情文档与示意图
+site/                  双语项目主页（中英文切换，部署到 GitHub Pages）
 scripts/               verify.mjs、check-dsh-compat.mjs
-test/                  Host / Client / 兼容性测试
+test/                  Host / Client / 兼容性 / 站点测试
 ```
 
 ## 已知限制

@@ -54,7 +54,7 @@ test('contract versions and package manifest stay aligned', async () => {
   const manifest = JSON.parse(await readFile(path.join(ROOT, 'package.json'), 'utf8'))
   assert.equal(manifest.name, PACKAGE_NAME)
   assert.equal(manifest.name, 'dsh-project-observer')
-  assert.equal(manifest.version, '1.0.0')
+  assert.equal(manifest.version, '1.0.1')
   assert.equal(manifest.engines.dsh, SUPPORTED_DSH_RANGE)
   assert.equal(SUPPORTED_DSH_RANGE, '^0.3.0-rc.2')
   assert.equal(TESTED_DSH_VERSION, '0.3.0-rc.2')

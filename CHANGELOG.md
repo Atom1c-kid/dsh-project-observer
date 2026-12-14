@@ -4,6 +4,37 @@ All notable changes to **Project Observer** are documented in this file. The
 format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 versions follow [Semantic Versioning](https://semver.org/).
 
+## [1.0.1] - 2026-12-14
+
+Documentation and packaging refresh. No plugin runtime behavior changes.
+
+### Added
+
+- Bilingual project site in `site/`: an accessible **EN / 中文** switch that
+  updates copy, title, metadata, and language-specific documentation links
+  without a reload; shareable `?lang=en` / `?lang=zh` deep links; a saved
+  language preference; responsive light/dark layouts; and a social card.
+- GitHub Pages workflow (`.github/workflows/pages.yml`) that publishes
+  `site/` on pushes to `main`.
+- Localized DSH Plugin Manager detail documents (`docs/DETAIL.md`,
+  `docs/DETAIL.zh.md`) with a text-free feature illustration
+  (`docs/preview.svg`), declared through `meta.detail` in `locale/en.json`
+  and `locale/zh.json`.
+- Package metadata for the public repository and site (`homepage`,
+  `repository`, `bugs`), plus README badges, quick links, and the feature
+  preview illustration.
+- `test/site.test.mjs`: site dictionary parity, key coverage, language
+  detection, self-contained assets, and version metadata checks.
+
+### Changed
+
+- `README.md` and `README.zh.md` refreshed and resynchronized, including the
+  bilingual site link, presentation overview, site preview instructions, and
+  repository layout.
+- Verification now checks the static site's required assets, the localized
+  detail documents and their preview image, and the Pages workflow.
+- Release notes no longer describe every release as an initial release.
+
 ## [1.0.0] - 2026-12-14
 
 Initial release — **Project Observer** (Chinese: **项目观测者（预览版）**), package

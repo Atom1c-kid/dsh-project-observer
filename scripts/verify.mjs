@@ -102,7 +102,7 @@ async function checkManifest() {
     if (typeof target !== 'string' || target.includes('*')) continue
     if (!await exists(target.replace(/^\.\//, ''))) fail(`package.json exports["${exportName}"] target ${target} does not exist`)
   }
-  const requiredInFiles = ['index.js', 'client.js', 'src', 'cordis.patch.yml', 'docs', 'README.md', 'README.zh.md', 'CONTRACT.md', 'CHANGELOG.md', 'CODE_OF_CONDUCT.md', 'SECURITY.md', 'PRIVACY.md', 'CONTRIBUTING.md', 'LICENSE', 'scripts', 'test']
+  const requiredInFiles = ['index.js', 'client.js', 'src', 'cordis.patch.yml', 'docs', 'site', 'README.md', 'README.zh.md', 'CONTRACT.md', 'CHANGELOG.md', 'CODE_OF_CONDUCT.md', 'SECURITY.md', 'PRIVACY.md', 'CONTRIBUTING.md', 'LICENSE', 'scripts', 'test']
   for (const required of requiredInFiles) {
     if (!Array.isArray(manifest.files) || !manifest.files.includes(required)) fail(`package.json files is missing ${required}`)
   }
@@ -128,6 +128,29 @@ async function checkLocalesAndIcon() {
     const expectedTitle = locale === 'zh' ? '项目观测者（预览版）' : 'Project Observer'
     if (data.meta?.title !== expectedTitle) fail(`locale/${locale}.json meta.title should be ${expectedTitle}`)
     if (typeof data.meta?.description !== 'string' || data.meta.description.length < 80) fail(`locale/${locale}.json meta.description is too short`)
+    if (data.meta?.detail !== undefined) {
+      const detail = data.meta.detail
+      if (typeof detail !== 'string' || !/^docs\/[A-Za-z0-9._/-]+\.(?:md|markdown)$/.test(detail) || detail.includes('..')) {
+        fail(`locale/${locale}.json meta.detail must be a docs/*.md path inside the package`)
+        continue
+      }
+      try {
+        const detailDocument = await readFile(path.join(ROOT, detail), 'utf8')
+        const image = /!\[[^\]]*\]\(([^)\s]+)(?:\s+"[^"]*")?\)/.exec(detailDocument)
+        if (image === null) {
+          fail(`${detail} must reference one preview image`)
+        } else {
+          const imagePath = image[1]
+          if (/^[a-z][a-z0-9+.-]*:/i.test(imagePath) || imagePath.startsWith('/') || imagePath.includes('..')) {
+            fail(`${detail} image must be a package-relative local path`)
+          } else if (!await exists(path.posix.join(path.posix.dirname(detail), imagePath))) {
+            fail(`${detail} references a missing image: ${imagePath}`)
+          }
+        }
+      } catch (error) {
+        fail(`locale/${locale}.json meta.detail points to an unreadable file: ${detail} (${error.message})`)
+      }
+    }
   }
   const icon = await readFile(path.join(ROOT, 'icon.svg'), 'utf8')
   if (!icon.includes('<svg') || !icon.includes('</svg>')) fail('icon.svg is not a complete SVG')
@@ -138,16 +161,17 @@ async function checkLocalesAndIcon() {
 async function checkRepositoryFiles() {
   const required = [
     'README.md', 'README.zh.md', 'LICENSE', 'SECURITY.md', 'PRIVACY.md', 'CONTRIBUTING.md', 'CODE_OF_CONDUCT.md', 'CHANGELOG.md',
-    'CONTRACT.md', 'docs/DESIGN.md', 'docs/COMPATIBILITY.md',
+    'CONTRACT.md', 'docs/DESIGN.md', 'docs/COMPATIBILITY.md', 'docs/DETAIL.md', 'docs/DETAIL.zh.md', 'docs/preview.svg',
+    'site/index.html', 'site/styles.css', 'site/app.js', 'site/assets/icon.svg', 'site/assets/social-card.png',
     'scripts/verify.mjs', 'scripts/check-dsh-compat.mjs',
-    'test/host.test.mjs', 'test/client.test.mjs', 'test/compat.test.mjs',
+    'test/host.test.mjs', 'test/client.test.mjs', 'test/compat.test.mjs', 'test/site.test.mjs',
   ]
   for (const relative of required) {
     if (!await exists(relative)) fail(`required release file is missing: ${relative}`)
   }
   // CI workflows are maintained in the repository; an npm tarball may omit dot dirs.
   if (await exists('.github')) {
-    for (const relative of ['.github/workflows/ci.yml', '.github/workflows/release.yml']) {
+    for (const relative of ['.github/workflows/ci.yml', '.github/workflows/release.yml', '.github/workflows/pages.yml']) {
       if (!await exists(relative)) fail(`required workflow is missing: ${relative}`)
     }
   } else {

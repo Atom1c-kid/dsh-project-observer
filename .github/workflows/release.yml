@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: 'Existing version tag to publish (for example v1.0.0)'
+        description: 'Existing version tag to publish (for example v1.0.1)'
         required: true
         type: string
 
@@ -57,7 +57,7 @@ jobs:
             TAG="${REF_NAME}"
           fi
           if [ -z "${TAG}" ]; then
-            echo "::error::A release tag is required. On workflow_dispatch, pass the tag input (for example v1.0.0)."
+            echo "::error::A release tag is required. On workflow_dispatch, pass the tag input (for example v1.0.1)."
             exit 1
           fi
           if ! printf '%s' "${TAG}" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z][0-9A-Za-z.-]*)?$'; then
@@ -156,6 +156,14 @@ jobs:
             package/SECURITY.md
             package/docs/COMPATIBILITY.md
             package/docs/DESIGN.md
+            package/docs/DETAIL.md
+            package/docs/DETAIL.zh.md
+            package/docs/preview.svg
+            package/site/index.html
+            package/site/styles.css
+            package/site/app.js
+            package/site/assets/icon.svg
+            package/site/assets/social-card.png
           )
           while IFS= read -r file; do
             REQUIRED+=("package/${file}")
@@ -238,8 +246,6 @@ jobs:
             `# ${releaseName} ${tag}`,
             '',
             'Project Observer is an independent project observer for DeepSeek Harness (DSH) workspaces. It reads only workspace artifacts, maintains a durable progress understanding in a separate model context, and offers a handoff brief to a new conversation when context pressure or compaction recommends it.',
-            '',
-            'Initial release of Project Observer.',
             '',
             '## Compatibility',
             '',

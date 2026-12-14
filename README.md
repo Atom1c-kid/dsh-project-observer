@@ -2,11 +2,22 @@
 
 > A separate-context project observer for DeepSeek Harness (DSH): it reads only project artifacts, records a grounded progress assessment, and hands a concise briefing to a new conversation when context fills up.
 
-**English** · [简体中文](README.zh.md)
+**English** · [简体中文](README.zh.md) · [Bilingual project site ↗](https://atom1c-kid.github.io/dsh-project-observer/?lang=en)
+
+[![CI](https://github.com/Atom1c-kid/dsh-project-observer/actions/workflows/ci.yml/badge.svg)](https://github.com/Atom1c-kid/dsh-project-observer/actions/workflows/ci.yml)
+[![License: MIT](https://img.shields.io/badge/license-MIT-0B1C2E?style=flat-square)](LICENSE)
+[![DSH ^0.3.0-rc.2](https://img.shields.io/badge/DSH-%5E0.3.0--rc.2-2F63D4?style=flat-square)](docs/COMPATIBILITY.md)
+[![Runtime dependencies: 0](https://img.shields.io/badge/dependencies-0-0E8F80?style=flat-square)](package.json)
+
+<p align="center">
+  <img src="docs/preview.svg" alt="Project Observer turns project artifacts into a verified handoff briefing in the DSH right-sidebar panel" width="820">
+</p>
+
+**Jump to:** [Why](#why-project-observer) · [Features](#features-at-a-glance) · [Install](#installation) · [Privacy](#privacy-and-local-data) · [Configuration](#configuration) · [Compatibility](#compatibility-and-versioning) · [Limitations](#known-limitations)
 
 - **Chinese name:** 项目观测者（预览版）
 - **Package:** `dsh-project-observer`
-- **Version:** `1.0.0`
+- **Version:** `1.0.1`
 - **DSH compatibility:** `^0.3.0-rc.2` (verified on DSH `0.3.0-rc.2`)
 - **License:** [MIT](LICENSE)
 - **Runtime dependencies:** none
@@ -37,6 +48,7 @@ Long engineering conversations lose working context when the window fills. Resta
 | File paths | Relative paths are grounded in the scanned artifact index; `keyFiles` fall back to scanner-selected files when the model cites none validly. |
 | Local state | Debounced atomic JSON under `$DSH_HOME/state/project-observer/state.json`; disabling keeps memory, deleting the file clears it. |
 | Compatibility | Volatile DSH Host APIs are isolated in `src/dsh-bridge.js`; contracts are versioned in `src/contract.js`; see [docs/COMPATIBILITY.md](docs/COMPATIBILITY.md). |
+| Presentation | Bilingual READMEs, a static English/中文 project site with an in-page language switch and GitHub Pages deployment, and localized Plugin Manager detail documents. |
 
 ## Requirements
 
@@ -187,12 +199,21 @@ npm run check:dsh   # optional DSH compatibility smoke check (requires an instal
 In this workspace, Node is provided through the DSH Desktop runtime:
 
 ```sh
-ELECTRON_RUN_AS_NODE=1 "$DSH_NODE_EXECUTABLE" --test test/host.test.mjs test/client.test.mjs test/compat.test.mjs
+ELECTRON_RUN_AS_NODE=1 "$DSH_NODE_EXECUTABLE" --test test/host.test.mjs test/client.test.mjs test/compat.test.mjs test/site.test.mjs
 ELECTRON_RUN_AS_NODE=1 "$DSH_NODE_EXECUTABLE" scripts/verify.mjs
 ELECTRON_RUN_AS_NODE=1 "$DSH_NODE_EXECUTABLE" scripts/check-dsh-compat.mjs
 ```
 
-Tests cover scanner privacy/secret exclusions, prompt isolation, path grounding, observation normalization, handoff gating/commit/retry, pressure, persistence, bridge fallbacks, client registration/slots/auto-open/modal contracts, and locale parity. `npm run check` runs on plain Node 24 in CI; the DSH desktop app is not required.
+Tests cover scanner privacy/secret exclusions, prompt isolation, path grounding, observation normalization, handoff gating/commit/retry, pressure, persistence, bridge fallbacks, client registration/slots/auto-open/modal contracts, locale parity, and the bilingual site's copy parity and version metadata. `npm run check` runs on plain Node 24 in CI; the DSH desktop app is not required.
+
+The static project site lives in `site/`. To preview it locally without any build step:
+
+```sh
+python3 -m http.server 4173 --directory site
+# open http://127.0.0.1:4173/ — use ?lang=en or ?lang=zh to deep-link a language
+```
+
+On pushes to `main` that touch `site/`, the `Docs site` workflow deploys `site/` to GitHub Pages. Repository Settings → Pages → Source must be set to **GitHub Actions** once.
 
 Repository layout:
 
@@ -207,10 +228,11 @@ src/prompt.js          Observer prompt, normalization, path grounding
 src/handoff.js         Handoff snapshot message and sections
 src/config.js          Config defaults/clamps
 src/util.js            Shared text/utils
-locale/                zh/en plugin metadata
-docs/                  Design, compatibility
+locale/                zh/en plugin metadata (title, description, detail document)
+docs/                  Design, compatibility, localized detail docs and preview illustration
+site/                  Bilingual project site (EN/中文 toggle, deployed to GitHub Pages)
 scripts/               verify.mjs, check-dsh-compat.mjs
-test/                  host / client / compat tests
+test/                  host / client / compat / site tests
 ```
 
 ## Known limitations

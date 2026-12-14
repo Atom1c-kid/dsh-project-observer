@@ -10,7 +10,7 @@ check when DSH changes.
 
 | Item | Value |
 | --- | --- |
-| Plugin | Project Observer `1.0.0` (`dsh-project-observer`) |
+| Plugin | Project Observer `1.0.1` (`dsh-project-observer`) |
 | Tested DSH version | `0.3.0-rc.2` (`@deepseek-ai/dsh`; Desktop profile, macOS) |
 | Declared DSH range | `engines.dsh: "^0.3.0-rc.2"` |
 | DSH surfaces expected | Desktop and Web profiles that mount the shipped Host and Client packages; other surfaces (CLI one-shot, headless, ACP, SDK) are not verified |
@@ -24,8 +24,9 @@ looks for present. It does **not** execute Host registrations, call routes,
 render slots, or call a model. Live browser rendering (light/dark, narrow layout,
 overlay stacking), authenticated route roundtrips, real model-route calls, and
 real pressure/compaction events are intentionally left to manual verification in
-DSH. The Desktop profile is the tested reference for 1.0.0; the Web profile
-mounts the same DSH bundle surface but was not separately smoke-tested.
+DSH. The Desktop profile is the tested reference for 1.0.x (1.0.1 is a
+documentation and packaging refresh of the verified 1.0.0 runtime); the Web
+profile mounts the same DSH bundle surface but was not separately smoke-tested.
 
 ### What `engines.dsh: "^0.3.0-rc.2"` means
 

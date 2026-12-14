@@ -1,0 +1,3 @@
+User-agent: *
+Allow: /
+Sitemap: https://atom1c-kid.github.io/dsh-project-observer/sitemap.xml

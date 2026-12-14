@@ -9,9 +9,9 @@ the plugin's security boundaries are.
 
 | Version | Status | Notes |
 | --- | --- | --- |
-| `1.0.0` (Project Observer) | Supported | Tested with DSH `0.3.0-rc.2`. |
+| `1.0.1` (Project Observer) | Supported | Tested with DSH `0.3.0-rc.2`. |
 
-This policy covers Project Observer 1.0.0. Security fixes are delivered in new
+This policy covers Project Observer 1.0.x. Security fixes are delivered in new
 versions; upgrade to the latest fixed version.
 
 ## Reporting a vulnerability
@@ -29,7 +29,7 @@ request, or discussion for a vulnerability or an exposed secret.
 
 Please include:
 
-- Project Observer version (`1.0.0`), DSH version (for example `0.3.0-rc.2`),
+- Project Observer version (`1.0.1`), DSH version (for example `0.3.0-rc.2`),
   and deployment (Desktop or Web, operating system).
 - Affected component: Host plugin, observer engine, browser panel/modal, local
   state file, handoff injection, or routes.

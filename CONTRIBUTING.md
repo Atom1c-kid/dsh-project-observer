@@ -39,15 +39,16 @@ rather than here.
 | `src/config.js`, `src/util.js` | Config validation/clamping and shared helpers. |
 | `client.js` | Browser half: Module Loader factory, sidebar tab/panel, opt-in modal, auto-open, locales. |
 | `cordis.patch.yml` | Bundle patch inserting the `project-observer` row with default config. |
-| `locale/en.json`, `locale/zh.json` | Plugin Manager metadata shown before activation. |
+| `locale/en.json`, `locale/zh.json` | Plugin Manager metadata shown before activation; `meta.detail` points to the localized detail document. |
 | `icon.svg` | Bundle/row icon. |
-| `test/` | Node test runner suites: `host.test.mjs`, `client.test.mjs`, `compat.test.mjs`. |
+| `test/` | Node test runner suites: `host.test.mjs`, `client.test.mjs`, `compat.test.mjs`, `site.test.mjs`. |
 | `scripts/` | `verify.mjs` (static checks + repository hygiene) and `check-dsh-compat.mjs` (installed-DSH report). |
-| `docs/` | `DESIGN.md`, `COMPATIBILITY.md`. |
+| `docs/` | `DESIGN.md`, `COMPATIBILITY.md`, localized Plugin Manager detail docs (`DETAIL.md`, `DETAIL.zh.md`) and `preview.svg`. |
+| `site/` | Dependency-free bilingual project site (EN/中文 switch), deployed to GitHub Pages by `pages.yml`. |
 | `README.md`, `README.zh.md` | User documentation (English, Chinese). |
 | `CONTRACT.md` | Host/Client wire and UI contract. |
 | `SECURITY.md`, `PRIVACY.md`, `CHANGELOG.md`, `CODE_OF_CONDUCT.md`, `LICENSE` | Policy and project documentation. |
-| `.github/workflows/` | CI workflow (`ci.yml`). |
+| `.github/workflows/` | CI (`ci.yml`), Release (`release.yml`), and Pages (`pages.yml`) workflows. |
 
 ## Development setup
 
@@ -69,7 +70,7 @@ npm run check       # verify + tests (what CI runs)
 npm run check:dsh   # installed-DSH version/seam report (not run in CI)
 
 # Optional: use DSH's bundled Electron Node when Node 24 is not on PATH
-ELECTRON_RUN_AS_NODE=1 "$DSH_NODE_EXECUTABLE" --test test/host.test.mjs test/client.test.mjs test/compat.test.mjs
+ELECTRON_RUN_AS_NODE=1 "$DSH_NODE_EXECUTABLE" --test test/host.test.mjs test/client.test.mjs test/compat.test.mjs test/site.test.mjs
 ELECTRON_RUN_AS_NODE=1 "$DSH_NODE_EXECUTABLE" --check client.js
 ```
 
@@ -101,7 +102,8 @@ profile and exercise it:
 1. Install the bundle: **Plugins → Add plugin** with the absolute path to this
    repository.
 2. Confirm the `project-observer` row is enabled on the Plugins page and
-   metadata/icon render in both English and Chinese.
+   metadata, localized detail illustration, and icon render in both English
+   and Chinese.
 3. Smoke-test the opt-in prompt, right-sidebar panel, manual actions, and the
    new-conversation handoff. Use a throwaway DSH profile and a temporary
    workspace with synthetic files; do not point it at a real project containing
@@ -111,6 +113,35 @@ profile and exercise it:
    directory mode `0700` and file mode `0600`; no raw excerpts or chat content
    should appear in it, and no user/chat/tool content should reach observer
    prompts. Delete the state file or use a disposable profile afterwards.
+
+### Documentation site and Plugin Manager details
+
+The project site in `site/` is plain HTML, CSS, and one ES module. It has no
+build step, external fonts, analytics, or third-party scripts.
+
+- **Preview locally:** `python3 -m http.server 4173 --directory site`, then open
+  `http://127.0.0.1:4173/`. Append `?lang=en` or `?lang=zh` to test a
+  language deep link; clear the `project-observer:lang` local storage key to
+  test first-visit detection.
+- **Bilingual copy:** all site strings live in `site/app.js` under
+  `MESSAGES.en` and `MESSAGES.zh`. Edit both languages together.
+  `test/site.test.mjs` enforces dictionary parity and checks that every key used
+  by `site/index.html` exists in both languages.
+- **Markup conventions:** `data-i18n` replaces text, `data-i18n-html` is only
+  for copy that contains inline `<code>` elements, `data-i18n-aria-label` sets
+  accessible names, `data-set-lang` marks language controls, and
+  `data-href-en` / `data-href-zh` switch language-specific links.
+- **Version metadata:** the version shown in `site/index.html`
+  (`data-po-version` and JSON-LD `softwareVersion`) must match
+  `package.json`; tests check both.
+- **Deployment:** Settings → Pages → Source must be **GitHub Actions** once.
+  Pushes to `main` that touch `site/` deploy through
+  `.github/workflows/pages.yml`.
+- **Plugin Manager detail page:** `docs/DETAIL.md` and `docs/DETAIL.zh.md` must
+  each contain exactly one feature image line referencing a package-local
+  image (`docs/preview.svg`). Keep the illustration self-contained and
+  text-free so it works in both light and dark themes; `meta.detail` in each
+  locale file selects the right document.
 
 ## Coding guidelines
 
@@ -265,6 +296,9 @@ placeholder identifiers, or deprecated product strings behind.
   services; they check registration, locale parity, static accessibility/token
   hygiene, and modal/auto-open behavior. Add assertions for new guards and
   cleanup paths.
+- Site tests import `site/app.js` in Node to check EN/ZH dictionary parity,
+  markup key coverage, language detection, self-contained assets, and version
+  alignment with `package.json`.
 - Keep tests deterministic: avoid real waiting where possible, close timers and
   handles, and do not rely on ordering across tests.
 - `npm run check` must pass with no `node_modules`.
@@ -274,7 +308,10 @@ placeholder identifiers, or deprecated product strings behind.
 1. Open an issue first for larger changes, new surfaces, new dependencies, or
    DSH compatibility updates so the approach can be agreed before implementation.
 2. Keep pull requests focused; separate refactors from behavior changes.
-3. Update documentation and `CHANGELOG.md` for user-visible changes.
+3. Update documentation and `CHANGELOG.md` for user-visible changes. When site
+   copy changes, update both languages in `site/app.js` and keep the version in
+   `site/index.html` aligned with `package.json`; preview the site locally
+   before submitting.
 4. Make sure `npm run check` passes on Node 24. Run `npm run check:dsh` and the
    manual smoke test when Host/Client integration, routes, model calls, or UI
    behavior changed; state clearly in the PR what was and was not exercised.
@@ -306,6 +343,9 @@ placeholder identifiers, or deprecated product strings behind.
 - [ ] `README.md` and `README.zh.md` updated for user-facing behavior; `PRIVACY.md`
       / `SECURITY.md` updated for data-flow/security changes; `CHANGELOG.md`
       entry added.
+- [ ] Site copy, metadata, and README links updated in both English and Chinese;
+      the site version and `package.json` version match; Plugin Manager detail
+      documents still reference an existing local preview image.
 - [ ] No secrets, personal paths, local state, or `node_modules` in the diff;
       `.gitignore` respected.
 - [ ] Tests added or updated and passing.
