@@ -1,0 +1,14 @@
+# Project Observer — separate-context project observer bundle.
+# The Host owns periodic artifact observation, durable local memory, context
+# pressure detection, and new-conversation handoff injection. The browser half
+# contributes the right-sidebar panel and the workspace-creation opt-in prompt.
+- insert:
+    - id: project-observer
+      name: 'dsh-project-observer'
+      config:
+        scanIntervalMs: 30000
+        turnDebounceMs: 2500
+        pressureThreshold: 0.8
+        language: zh
+        autoHandoff: true
+        autoOpen: true

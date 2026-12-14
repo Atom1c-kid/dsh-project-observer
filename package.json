@@ -1,0 +1,64 @@
+{
+  "name": "dsh-project-observer",
+  "version": "1.0.0",
+  "description": "Project Observer — a separate-context project observer for DeepSeek Harness that records artifact progress and hands a grounded, evidence-based briefing to new conversations.",
+  "type": "module",
+  "license": "MIT",
+  "keywords": [
+    "deepseek-harness",
+    "dsh",
+    "dsh-plugin",
+    "project-observer",
+    "project-observer-plugin",
+    "context-handoff",
+    "ai-agent"
+  ],
+  "scripts": {
+    "verify": "node scripts/verify.mjs",
+    "test": "node --test test/host.test.mjs test/client.test.mjs test/compat.test.mjs",
+    "check": "npm run verify && npm test",
+    "check:dsh": "node scripts/check-dsh-compat.mjs"
+  },
+  "exports": {
+    ".": "./index.js",
+    "./client": "./client.js",
+    "./locale/*.json": "./locale/*.json",
+    "./icon": "./icon.svg"
+  },
+  "files": [
+    "index.js",
+    "src",
+    "client.js",
+    "cordis.patch.yml",
+    "locale/*.json",
+    "docs",
+    "icon.svg",
+    "README.md",
+    "README.zh.md",
+    "CONTRACT.md",
+    "CHANGELOG.md",
+    "CODE_OF_CONDUCT.md",
+    "CONTRIBUTING.md",
+    "LICENSE",
+    "PRIVACY.md",
+    "SECURITY.md",
+    "scripts",
+    "test"
+  ],
+  "engines": {
+    "dsh": "^0.3.0-rc.2"
+  },
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    },
+    "client": {
+      "platform": "web",
+      "inject": [
+        "@deepseek-ai/dsh-client-locale",
+        "@deepseek-ai/dsh-client-ui-sidebar-right",
+        "@deepseek-ai/dsh-client-ui-workspace"
+      ]
+    }
+  }
+}

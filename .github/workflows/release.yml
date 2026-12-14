@@ -1,0 +1,324 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Existing version tag to publish (for example v1.0.0)'
+        required: true
+        type: string
+
+# Least privilege: the workflow only reads by default; the release job requests
+# `contents: write` so it can create the GitHub Release with the built-in token.
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ inputs.tag || github.ref_name }}
+  cancel-in-progress: false
+
+env:
+  RELEASE_NAME: Project Observer
+
+jobs:
+  release:
+    name: Build and publish release
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: write
+    steps:
+      - name: Check out repository and tags
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          fetch-tags: true
+
+      - name: Resolve and validate release tag
+        id: tag
+        shell: bash
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          REF_TYPE: ${{ github.ref_type }}
+          REF_NAME: ${{ github.ref_name }}
+          INPUT_TAG: ${{ inputs.tag }}
+        run: |
+          set -euo pipefail
+          if [ "${EVENT_NAME}" = "workflow_dispatch" ]; then
+            TAG="$(printf '%s' "${INPUT_TAG}" | tr -d '[:space:]')"
+          else
+            if [ "${REF_TYPE}" != "tag" ]; then
+              echo "::error::This workflow must run for a tag ref (got ${REF_TYPE} '${REF_NAME}')."
+              exit 1
+            fi
+            TAG="${REF_NAME}"
+          fi
+          if [ -z "${TAG}" ]; then
+            echo "::error::A release tag is required. On workflow_dispatch, pass the tag input (for example v1.0.0)."
+            exit 1
+          fi
+          if ! printf '%s' "${TAG}" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z][0-9A-Za-z.-]*)?$'; then
+            echo "::error::Tag '${TAG}' is not a valid release tag (expected vMAJOR.MINOR.PATCH or vMAJOR.MINOR.PATCH-prerelease)."
+            exit 1
+          fi
+          if ! git rev-parse -q --verify "refs/tags/${TAG}^{commit}" >/dev/null; then
+            echo "::error::Tag '${TAG}' does not exist in this repository. Push the tag before running the release workflow."
+            exit 1
+          fi
+          echo "tag=${TAG}" >> "${GITHUB_OUTPUT}"
+          echo "Resolved release tag: ${TAG}"
+
+      - name: Check out release tag
+        shell: bash
+        env:
+          TAG: ${{ steps.tag.outputs.tag }}
+        run: |
+          set -euo pipefail
+          git checkout --detach "refs/tags/${TAG}"
+          echo "Checked out $(git rev-parse HEAD) for ${TAG}"
+
+      - name: Set up Node.js 24
+        uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+
+      - name: Verify package metadata against tag
+        id: meta
+        shell: bash
+        env:
+          TAG: ${{ steps.tag.outputs.tag }}
+        run: |
+          set -euo pipefail
+          NAME="$(node -p "require('./package.json').name")"
+          VERSION="$(node -p "require('./package.json').version")"
+          if [ -z "${NAME}" ] || [ -z "${VERSION}" ]; then
+            echo "::error::package.json must declare a name and version."
+            exit 1
+          fi
+          if [ "${NAME}" != "dsh-project-observer" ]; then
+            echo "::error::package.json name must be 'dsh-project-observer', got '${NAME}'."
+            exit 1
+          fi
+          if [ "v${VERSION}" != "${TAG}" ]; then
+            echo "::error::package.json version '${VERSION}' does not match tag '${TAG}' (expected tag v${VERSION})."
+            exit 1
+          fi
+          echo "name=${NAME}" >> "${GITHUB_OUTPUT}"
+          echo "version=${VERSION}" >> "${GITHUB_OUTPUT}"
+          echo "tarball=${NAME}-${VERSION}.tgz" >> "${GITHUB_OUTPUT}"
+          echo "Releasing ${NAME} ${VERSION} from tag ${TAG}"
+
+      - name: Run checks
+        run: npm run check
+
+      - name: Pack tarball and verify contents
+        id: pack
+        shell: bash
+        env:
+          TARBALL: ${{ steps.meta.outputs.tarball }}
+        run: |
+          set -euo pipefail
+          rm -rf dist release-notes.md
+          mkdir -p dist
+          npm pack --pack-destination dist
+          TARBALL_PATH="dist/${TARBALL}"
+          if [ ! -f "${TARBALL_PATH}" ]; then
+            echo "::error::Expected tarball '${TARBALL_PATH}' was not produced by npm pack."
+            ls -la dist
+            exit 1
+          fi
+
+          # The installed bundle must contain the Host entry, browser half,
+          # patch, locales, icon, every Host source module, READMEs, license,
+          # and documentation. `files` in package.json also ships the docs,
+          # scripts, and tests, so those are listed by the whitelist rather
+          # than rejected.
+          LISTING="$(tar -tzf "${TARBALL_PATH}")"
+          REQUIRED=(
+            package/package.json
+            package/index.js
+            package/client.js
+            package/cordis.patch.yml
+            package/icon.svg
+            package/locale/en.json
+            package/locale/zh.json
+            package/README.md
+            package/README.zh.md
+            package/LICENSE
+            package/CHANGELOG.md
+            package/CODE_OF_CONDUCT.md
+            package/CONTRACT.md
+            package/CONTRIBUTING.md
+            package/PRIVACY.md
+            package/SECURITY.md
+            package/docs/COMPATIBILITY.md
+            package/docs/DESIGN.md
+          )
+          while IFS= read -r file; do
+            REQUIRED+=("package/${file}")
+          done < <(find src -type f -name '*.js' | LC_ALL=C sort)
+          for required_path in "${REQUIRED[@]}"; do
+            if ! printf '%s\n' "${LISTING}" | grep -Fxq "${required_path}"; then
+              echo "::error::Packed tarball is missing required file: ${required_path}"
+              exit 1
+            fi
+          done
+          if printf '%s\n' "${LISTING}" | grep -Eq '^package/(node_modules|\.github|\.git|dist|release|state|\.dsh)/|(^|/)\.DS_Store$|(^|/)\.env(\.|$)|\.(pem|key|p8|p12)$'; then
+            echo "::error::Packed tarball unexpectedly contains development-only files:"
+            printf '%s\n' "${LISTING}" | grep -E '^package/(node_modules|\.github|\.git|dist|release|state|\.dsh)/|(^|/)\.DS_Store$|(^|/)\.env(\.|$)|\.(pem|key|p8|p12)$' || true
+            exit 1
+          fi
+          echo "Packed ${TARBALL_PATH} ($(du -h "${TARBALL_PATH}" | cut -f1))"
+          echo "tarball_path=${TARBALL_PATH}" >> "${GITHUB_OUTPUT}"
+
+      - name: Generate SHA-256 checksum
+        id: checksum
+        shell: bash
+        env:
+          TARBALL: ${{ steps.meta.outputs.tarball }}
+        run: |
+          set -euo pipefail
+          CHECKSUM="${TARBALL}.sha256"
+          (cd dist && sha256sum "${TARBALL}" > "${CHECKSUM}")
+          echo "checksum=${CHECKSUM}" >> "${GITHUB_OUTPUT}"
+          echo "sha256=$(cut -d' ' -f1 "dist/${CHECKSUM}")" >> "${GITHUB_OUTPUT}"
+          cat "dist/${CHECKSUM}"
+
+      - name: Generate release notes
+        shell: bash
+        env:
+          TAG: ${{ steps.tag.outputs.tag }}
+          VERSION: ${{ steps.meta.outputs.version }}
+          NAME: ${{ steps.meta.outputs.name }}
+          TARBALL: ${{ steps.meta.outputs.tarball }}
+          CHECKSUM: ${{ steps.checksum.outputs.checksum }}
+          SHA256: ${{ steps.checksum.outputs.sha256 }}
+        run: |
+          set -euo pipefail
+          node --input-type=module <<'NODE'
+          import { readFileSync, writeFileSync } from 'node:fs'
+          import { pathToFileURL } from 'node:url'
+
+          const env = process.env
+          const releaseName = env.RELEASE_NAME
+          const tag = env.TAG
+          const version = env.VERSION
+          const name = env.NAME
+          const tarball = env.TARBALL
+          const checksum = env.CHECKSUM
+          const sha256 = env.SHA256
+          const repo = env.GITHUB_REPOSITORY
+          const repoUrl = `${env.GITHUB_SERVER_URL || 'https://github.com'}/${repo}`
+          const assetUrl = `${repoUrl}/releases/download/${tag}/${tarball}`
+          const { TESTED_DSH_VERSION, SUPPORTED_DSH_RANGE } = await import(pathToFileURL('src/contract.js').href)
+
+          const lines = readFileSync('CHANGELOG.md', 'utf8').split(/\r?\n/)
+          const start = lines.findIndex((line) => line.startsWith(`## [${version}]`))
+          if (start === -1) {
+            console.error(`CHANGELOG.md has no "## [${version}]" section. Add one before releasing.`)
+            process.exit(1)
+          }
+          let end = lines.length
+          for (let index = start + 1; index < lines.length; index += 1) {
+            if (lines[index].startsWith('## [') || /^\[[^\]]+\]:\s/.test(lines[index])) {
+              end = index
+              break
+            }
+          }
+          const changes = lines.slice(start + 1, end).join('\n').trim()
+          if (changes === '') {
+            console.error(`CHANGELOG.md section "## [${version}]" is empty. Add release notes before releasing.`)
+            process.exit(1)
+          }
+
+          const body = [
+            `# ${releaseName} ${tag}`,
+            '',
+            'Project Observer is an independent project observer for DeepSeek Harness (DSH) workspaces. It reads only workspace artifacts, maintains a durable progress understanding in a separate model context, and offers a handoff brief to a new conversation when context pressure or compaction recommends it.',
+            '',
+            'Initial release of Project Observer.',
+            '',
+            '## Compatibility',
+            '',
+            `- Tested with DSH **${TESTED_DSH_VERSION}** (Desktop profile; the Web profile uses the same bundle surface but was not separately smoke-tested for this release).`,
+            `- Declared \`engines.dsh\`: \`${SUPPORTED_DSH_RANGE}\`. DSH 0.4 and later are not claimed; 0.2.x is not supported.`,
+            `- Package \`${name}\` ${version}; plugin row id \`project-observer\`.`,
+            '',
+            '## Install',
+            '',
+            '1. Download the release assets and verify the tarball:',
+            '',
+            '   ```sh',
+            `   shasum -a 256 -c ${checksum}   # macOS`,
+            `   sha256sum -c ${checksum}      # Linux`,
+            '   ```',
+            '',
+            '2. Install the bundle in DSH:',
+            '',
+            `   - **Desktop/Web UI:** **Plugins** → **Add plugin**, then enter the absolute path to the downloaded \`${tarball}\`, or paste the release asset URL: ${assetUrl}`,
+            '   - **From source:** add the repository directory with **Plugins** → **Add plugin**.',
+            '',
+            '3. Enable the `project-observer` plugin row and turn the observer on for a workspace: when adding a workspace, or from the right-sidebar guide entry / panel.',
+            '',
+            `See the [README](${repoUrl}/blob/${tag}/README.md) for configuration and usage, and [docs/COMPATIBILITY.md](${repoUrl}/blob/${tag}/docs/COMPATIBILITY.md) for DSH compatibility.`,
+            '',
+            '## Changes',
+            '',
+            changes,
+            '',
+            '## Release assets',
+            '',
+            `- \`${tarball}\` — installable DSH bundle`,
+            `- \`${checksum}\` — SHA-256 checksum file`,
+            `- SHA-256: \`${sha256}\``,
+            '',
+            '## Verification limits',
+            '',
+            'Automated CI runs the static verification and Node unit tests without the DSH desktop app. Live browser rendering, real model-route calls, and authenticated route roundtrips are verified manually in DSH and are not exercised by CI. See [PRIVACY.md](' + repoUrl + '/blob/' + tag + '/PRIVACY.md) and [SECURITY.md](' + repoUrl + '/blob/' + tag + '/SECURITY.md) for the data-flow and security boundaries.',
+            '',
+          ].join('\n')
+          writeFileSync('release-notes.md', body)
+          console.log(`Wrote release-notes.md (${body.length} characters)`)
+          NODE
+
+      - name: Create GitHub release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.tag.outputs.tag }}
+          VERSION: ${{ steps.meta.outputs.version }}
+          TARBALL: ${{ steps.meta.outputs.tarball }}
+          CHECKSUM: ${{ steps.checksum.outputs.checksum }}
+          SHA256: ${{ steps.checksum.outputs.sha256 }}
+        run: |
+          set -euo pipefail
+          PRERELEASE_FLAG=()
+          if [[ "${VERSION}" == *-* ]]; then
+            PRERELEASE_FLAG=(--prerelease)
+            echo "Version ${VERSION} is a prerelease; publishing with --prerelease."
+          fi
+          if gh release view "${TAG}" --repo "${GITHUB_REPOSITORY}" >/dev/null 2>&1; then
+            echo "::error::A GitHub release for tag '${TAG}' already exists. Delete it or bump the version instead of overwriting a published release."
+            exit 1
+          fi
+          gh release create "${TAG}" \
+            "dist/${TARBALL}" \
+            "dist/${CHECKSUM}" \
+            --repo "${GITHUB_REPOSITORY}" \
+            --title "${RELEASE_NAME} v${VERSION}" \
+            --notes-file release-notes.md \
+            --verify-tag \
+            "${PRERELEASE_FLAG[@]}"
+          RELEASE_URL="${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/releases/tag/${TAG}"
+          echo "Published ${RELEASE_URL}"
+          {
+            echo "## Release published"
+            echo ""
+            echo "- Tag: \`${TAG}\`"
+            echo "- Release: ${RELEASE_URL}"
+            echo "- Assets: \`${TARBALL}\`, \`${CHECKSUM}\`"
+            echo "- SHA-256: \`${SHA256}\`"
+          } >> "${GITHUB_STEP_SUMMARY}"

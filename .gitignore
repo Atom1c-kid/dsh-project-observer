@@ -1,0 +1,75 @@
+# Dependencies, build output, and local caches
+node_modules/
+dist/
+build/
+coverage/
+.nyc_output/
+.cache/
+*.tsbuildinfo
+
+# Packed package artifacts (tarballs and checksums)
+*.tgz
+*.tar.gz
+*.sha256
+
+# Local DSH state and Project Observer memory.
+# Observer memory lives at $DSH_HOME/state/project-observer/state.json; these
+# rules keep accidental local copies out of git.
+.dsh/
+state/
+state.json
+
+# Environment files: never commit real values.
+.env
+.env.*
+*.env
+*.env.*
+
+# Credentials, private keys and secret-like files
+*.pem
+*.key
+*.p8
+*.p12
+*.pfx
+*.jks
+*.keystore
+*.ppk
+*.asc
+*.gpg
+*.kdbx
+*.tfvars
+*.tfstate
+*.tfstate.*
+id_rsa
+id_dsa
+id_ecdsa
+id_ed25519
+credentials*
+secrets*
+service-account*.json
+
+# Logs and temporary files
+*.log
+npm-debug.log*
+pnpm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+*.tmp
+*.temp
+*.bak
+*.swp
+*.swo
+*~
+
+# OS and editor files
+.DS_Store
+.AppleDouble
+.LSOverride
+._*
+Thumbs.db
+ehthumbs.db
+Desktop.ini
+.idea/
+.vscode/
+*.code-workspace
+.history/
