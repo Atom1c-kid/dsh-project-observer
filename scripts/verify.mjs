@@ -163,6 +163,7 @@ async function checkRepositoryFiles() {
     'README.md', 'README.zh.md', 'LICENSE', 'SECURITY.md', 'PRIVACY.md', 'CONTRIBUTING.md', 'CODE_OF_CONDUCT.md', 'CHANGELOG.md',
     'CONTRACT.md', 'docs/DESIGN.md', 'docs/COMPATIBILITY.md', 'docs/DETAIL.md', 'docs/DETAIL.zh.md', 'docs/preview.svg',
     'site/index.html', 'site/styles.css', 'site/app.js', 'site/assets/icon.svg', 'site/assets/social-card.png',
+    'site/assets/project-observer-1.0.1-film-1080p.mp4', 'site/assets/film-poster.jpg',
     'scripts/verify.mjs', 'scripts/check-dsh-compat.mjs',
     'test/host.test.mjs', 'test/client.test.mjs', 'test/compat.test.mjs', 'test/site.test.mjs',
   ]

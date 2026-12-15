@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { readFile } from 'node:fs/promises'
+import { readFile, stat } from 'node:fs/promises'
 import path from 'node:path'
 import test from 'node:test'
 import { fileURLToPath } from 'node:url'
@@ -74,4 +74,19 @@ test('site assets are local and self-contained', async () => {
   assert.doesNotMatch(html, /<script[^>]+src="https?:\/\//)
   assert.doesNotMatch(css, /@import|url\(\s*["']?https?:/i)
   assert.doesNotMatch(html, /fonts\.googleapis|google-analytics|googletagmanager/i)
+  const video = /<video\b[^>]*\bid="film-video"[^>]*>/.exec(html)
+  assert.ok(video, 'index.html should embed the product film')
+  assert.match(video[0], /poster="assets\/film-poster\.jpg"/)
+  assert.match(video[0], /controls\b/)
+  assert.match(video[0], /preload="metadata"/)
+  assert.match(html, /<source src="assets\/project-observer-1\.0\.1-film-1080p\.mp4" type="video\/mp4">/)
+  assert.match(html, /<a class="film-download" href="assets\/project-observer-1\.0\.1-film-1080p\.mp4" download>/)
+  assert.match(html, /href="#film"/)
+  assert.match(css, /\.film-player\b/)
+  assert.doesNotMatch(html, /<video[^>]*\bsrc="https?:\/\//)
+  assert.doesNotMatch(html, /<source[^>]*src="https?:\/\//)
+  for (const asset of ['assets/project-observer-1.0.1-film-1080p.mp4', 'assets/film-poster.jpg']) {
+    const info = await stat(path.join(ROOT, 'site', asset))
+    assert.ok(info.isFile() && info.size > 10_000, `${asset} should be present and non-trivial`)
+  }
 })

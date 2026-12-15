@@ -4,6 +4,26 @@ All notable changes to **Project Observer** are documented in this file. The
 format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 versions follow [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Added
+
+- Product film on the bilingual project site: the new `#film` section embeds
+  `site/assets/project-observer-1.0.1-film-1080p.mp4` (56 s, 1920×1080,
+  H.264/AAC, no narration, fast-start) with a poster frame
+  (`site/assets/film-poster.jpg`), film metadata chips, a download link, and
+  bilingual "what is real, and what is illustration" disclosures covering the
+  illustrative interface scenes, fictional sample data, verified engineering
+  figures, and the absence of narration, links, or QR codes.
+- Film entry points in the site header, mobile navigation, hero actions, and
+  footer, plus links from `README.md` and `README.zh.md`.
+
+### Changed
+
+- `test/site.test.mjs` now also checks the embedded film player, poster, local
+  asset references, and asset presence; the suite still reports 27 tests.
+- `scripts/verify.mjs` requires the film and poster assets in release checks.
+
 ## [1.0.1] - 2026-12-14
 
 Documentation and packaging refresh. No plugin runtime behavior changes.

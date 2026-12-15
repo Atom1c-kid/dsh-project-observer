@@ -2,7 +2,7 @@
 
 > A separate-context project observer for DeepSeek Harness (DSH): it reads only project artifacts, records a grounded progress assessment, and hands a concise briefing to a new conversation when context fills up.
 
-**English** · [简体中文](README.zh.md) · [Bilingual project site ↗](https://atom1c-kid.github.io/dsh-project-observer/?lang=en)
+**English** · [简体中文](README.zh.md) · [Bilingual project site ↗](https://atom1c-kid.github.io/dsh-project-observer/?lang=en) · [Watch the 56-second film ↗](https://atom1c-kid.github.io/dsh-project-observer/?lang=en#film)
 
 [![CI](https://github.com/Atom1c-kid/dsh-project-observer/actions/workflows/ci.yml/badge.svg)](https://github.com/Atom1c-kid/dsh-project-observer/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/license-MIT-0B1C2E?style=flat-square)](LICENSE)
@@ -48,7 +48,7 @@ Long engineering conversations lose working context when the window fills. Resta
 | File paths | Relative paths are grounded in the scanned artifact index; `keyFiles` fall back to scanner-selected files when the model cites none validly. |
 | Local state | Debounced atomic JSON under `$DSH_HOME/state/project-observer/state.json`; disabling keeps memory, deleting the file clears it. |
 | Compatibility | Volatile DSH Host APIs are isolated in `src/dsh-bridge.js`; contracts are versioned in `src/contract.js`; see [docs/COMPATIBILITY.md](docs/COMPATIBILITY.md). |
-| Presentation | Bilingual READMEs, a static English/中文 project site with an in-page language switch and GitHub Pages deployment, and localized Plugin Manager detail documents. |
+| Presentation | Bilingual READMEs, a static English/中文 project site with an in-page language switch, an embedded 56-second product film, and GitHub Pages deployment, plus localized Plugin Manager detail documents. |
 
 ## Requirements
 
@@ -204,7 +204,7 @@ ELECTRON_RUN_AS_NODE=1 "$DSH_NODE_EXECUTABLE" scripts/verify.mjs
 ELECTRON_RUN_AS_NODE=1 "$DSH_NODE_EXECUTABLE" scripts/check-dsh-compat.mjs
 ```
 
-Tests cover scanner privacy/secret exclusions, prompt isolation, path grounding, observation normalization, handoff gating/commit/retry, pressure, persistence, bridge fallbacks, client registration/slots/auto-open/modal contracts, locale parity, and the bilingual site's copy parity and version metadata. `npm run check` runs on plain Node 24 in CI; the DSH desktop app is not required.
+Tests cover scanner privacy/secret exclusions, prompt isolation, path grounding, observation normalization, handoff gating/commit/retry, pressure, persistence, bridge fallbacks, client registration/slots/auto-open/modal contracts, locale parity, and the bilingual site's copy parity, version metadata, embedded film player, and local assets. `npm run check` runs on plain Node 24 in CI; the DSH desktop app is not required.
 
 The static project site lives in `site/`. To preview it locally without any build step:
 
@@ -214,6 +214,8 @@ python3 -m http.server 4173 --directory site
 ```
 
 On pushes to `main` that touch `site/`, the `Docs site` workflow deploys `site/` to GitHub Pages. Repository Settings → Pages → Source must be set to **GitHub Actions** once.
+
+The site's `#film` section plays `site/assets/project-observer-1.0.1-film-1080p.mp4` (56 s, 1920×1080, H.264/AAC, no narration) with a poster frame, a download link, and bilingual disclosures. The film is illustrative: its interface scenes are motion illustrations with fictional sample data, while the test and compatibility badges come from a local run of this repository. See the site's "What is real, and what is illustration" notes for the full boundary.
 
 Repository layout:
 
@@ -230,7 +232,7 @@ src/config.js          Config defaults/clamps
 src/util.js            Shared text/utils
 locale/                zh/en plugin metadata (title, description, detail document)
 docs/                  Design, compatibility, localized detail docs and preview illustration
-site/                  Bilingual project site (EN/中文 toggle, deployed to GitHub Pages)
+site/                  Bilingual project site (EN/中文 toggle, product film, deployed to GitHub Pages)
 scripts/               verify.mjs, check-dsh-compat.mjs
 test/                  host / client / compat / site tests
 ```
