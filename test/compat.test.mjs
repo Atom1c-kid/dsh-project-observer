@@ -15,6 +15,25 @@ import {
 } from '../src/contract.js'
 import { readSessionPressure, registerHostProjection, streamAuxiliaryText } from '../src/dsh-bridge.js'
 import { resolveGroundedPath } from '../src/prompt.js'
+import {
+  RECOMPUTE_REVISION_FIELDS,
+  REVISION_INSTRUCTION_MAX,
+  RevisionError,
+  applyRecomputedMetrics,
+  buildRecomputePrompt,
+  buildRevisionPrompt,
+  normalizeRevisionInstruction,
+  normalizeRevisionTarget,
+  parseRecomputeResponse,
+  parseRevisionResponse,
+} from '../src/revision.js'
+import {
+  EDITABLE_SNAPSHOT_FIELDS,
+  SnapshotInputError,
+  computeOverrides,
+  mergeSnapshot,
+  snapshotEditView,
+} from '../src/snapshot.js'
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 
@@ -54,11 +73,11 @@ test('contract versions and package manifest stay aligned', async () => {
   const manifest = JSON.parse(await readFile(path.join(ROOT, 'package.json'), 'utf8'))
   assert.equal(manifest.name, PACKAGE_NAME)
   assert.equal(manifest.name, 'dsh-project-observer')
-  assert.equal(manifest.version, '1.0.1')
+  assert.equal(manifest.version, '1.2.0')
   assert.equal(manifest.engines.dsh, SUPPORTED_DSH_RANGE)
   assert.equal(SUPPORTED_DSH_RANGE, '^0.3.0-rc.2')
   assert.equal(TESTED_DSH_VERSION, '0.3.0-rc.2')
-  assert.equal(WIRE_API_VERSION, 1)
+  assert.equal(WIRE_API_VERSION, 2)
   assert.equal(PROJECTION_KEY, 'project-observer')
   assert.equal(PROJECTION_VERSION, 1)
   assert.equal(OBSERVER_SOURCE_KIND, 'project-observer')
@@ -90,6 +109,113 @@ test('path grounding normalizes harmless forms and rejects unsafe citations', ()
   assert.equal(resolveGroundedPath('/etc/passwd', pathContext), undefined)
   assert.equal(resolveGroundedPath('invented.js', pathContext), undefined)
   assert.equal(resolveGroundedPath('', pathContext), undefined)
+})
+
+test('editable snapshot contract stays additive and versioned with wire API 2', () => {
+  assert.deepEqual([...EDITABLE_SNAPSHOT_FIELDS], [
+    'understanding', 'phase', 'progress', 'confidence', 'milestones',
+    'nextSteps', 'keyFiles', 'risks', 'handoff', 'changeSummary', 'modelAdvice',
+  ])
+  const base = {
+    understanding: 'observer note',
+    phase: 'core',
+    progress: 40,
+    confidence: 'medium',
+    milestones: [],
+    nextSteps: [],
+    keyFiles: [],
+    risks: [],
+    handoff: 'handoff',
+    changeSummary: 'summary',
+    modelAdvice: [{ title: 'wire tests', detail: 'add a test entry', files: ['README.md'] }],
+    generatedAt: 1_700_000_000_000,
+    model: { provider: 'p', model: 'm' },
+  }
+  const effective = mergeSnapshot(base, { progress: null, understanding: 'user note' })
+  assert.equal(effective.progress, null, 'null override is meaningful')
+  assert.equal(effective.understanding, 'user note')
+  assert.equal(effective.phase, 'core')
+  assert.equal(effective.generatedAt, base.generatedAt)
+  assert.deepEqual(effective.modelAdvice, base.modelAdvice, 'modelAdvice rides the effective snapshot')
+  assert.deepEqual(snapshotEditView({ progress: null }, 123), { edited: true, editedAt: 123, fields: ['progress'] })
+  assert.deepEqual(snapshotEditView({}, null), { edited: false, editedAt: null, fields: [] })
+  assert.deepEqual(computeOverrides({ base, currentOverrides: {}, submitted: base, original: undefined }), {})
+  assert.deepEqual(snapshotEditView({ modelAdvice: [] }, 9), { edited: true, editedAt: 9, fields: ['modelAdvice'] })
+  assert.ok(new SnapshotInputError('invalid-snapshot', 'detail') instanceof Error)
+})
+
+test('targeted prompt revision contract exposes the wire API 2 revision surface', () => {
+  assert.equal(REVISION_INSTRUCTION_MAX, 600)
+  assert.deepEqual(normalizeRevisionTarget({ field: 'progress' }), { field: 'progress', index: null })
+  assert.deepEqual(normalizeRevisionTarget({ field: 'nextSteps', index: 2 }), { field: 'nextSteps', index: 2 })
+  assert.deepEqual(normalizeRevisionTarget({ field: 'modelAdvice', index: 0 }), { field: 'modelAdvice', index: 0 })
+  assert.equal(normalizeRevisionInstruction('  改成可演示的视频初稿  '), '改成可演示的视频初稿')
+  assert.equal(parseRevisionResponse('{"value": 42}'), 42)
+  assert.equal(parseRevisionResponse('```json\n{"value": ["新风险"]}\n```')[0], '新风险')
+  assert.throws(
+    () => parseRevisionResponse('{}'),
+    error => error instanceof RevisionError && error.code === 'revision-failed' && error.status === 500,
+  )
+  const prompt = buildRevisionPrompt({
+    workspace: { title: 'Demo', path: '/tmp/demo' },
+    target: { field: 'progress', index: null },
+    currentValue: 35,
+    instruction: '改为 60%',
+    artifactIndex: { 'README.md': {} },
+    language: 'en',
+  })
+  assert.match(prompt.system, /\{"value": <new value>\}/)
+  assert.match(prompt.system, /What you'll see next/)
+  assert.match(prompt.system, /Model suggestions/)
+  assert.ok(!prompt.system.toLowerCase().includes('next deliverables'))
+  assert.match(prompt.user, /Location: Estimated progress \(whole section\)/)
+  assert.ok(prompt.user.includes('改为 60%'))
+  assert.ok(!prompt.user.includes('README.md'), 'scalar revision prompts carry no path index')
+
+  // Auto-inferred metrics: judgment revisions trigger a bounded, file-free
+  // re-inference that applies to the observer base and clears metric overrides.
+  assert.deepEqual([...RECOMPUTE_REVISION_FIELDS], ['understanding', 'milestones', 'nextSteps', 'risks'])
+  assert.deepEqual(
+    parseRecomputeResponse('{"progress": "42", "phase": " 构思与需求 ", "confidence": "High"}'),
+    { progress: 42, phase: '构思与需求', confidence: 'high' },
+  )
+  assert.throws(
+    () => parseRecomputeResponse('{}'),
+    error => error instanceof RevisionError && error.code === 'revision-failed' && error.status === 500,
+  )
+  const recompute = buildRecomputePrompt({
+    workspace: { title: 'Demo', path: '/tmp/demo' },
+    effective: {
+      understanding: '总体判断：已经做出开场动画',
+      phase: '构思与需求',
+      progress: 20,
+      confidence: 'low',
+      milestones: [{ title: '已经可以播放的开场动画', status: 'done', evidence: ['hidden-evidence.js'] }],
+      nextSteps: [{ title: '一段可以直接播放的短片', reason: 'r', files: ['hidden-file.js'] }],
+      risks: ['配音还没定'],
+      keyFiles: [{ path: 'hidden-key.js', why: 'hidden-why' }],
+      modelAdvice: [{ title: 'hidden-advice', detail: 'hidden-detail', files: ['hidden-file.js'] }],
+      handoff: 'hidden-handoff',
+    },
+    instruction: 'make it earlier',
+    language: 'en',
+  })
+  assert.match(recompute.system, /You never inspect files/)
+  assert.match(recompute.user, /\[Updated overall judgment\]/)
+  assert.ok(recompute.user.includes('已经可以播放的开场动画'))
+  for (const hidden of ['hidden-evidence.js', 'hidden-file.js', 'hidden-key.js', 'hidden-why', 'hidden-advice', 'hidden-detail', 'hidden-handoff']) {
+    assert.ok(!recompute.user.includes(hidden), `recompute prompt leaked ${hidden}`)
+  }
+  const appliedMetrics = applyRecomputedMetrics({
+    base: { understanding: 'base', phase: 'old', progress: 10, confidence: 'low' },
+    currentOverrides: { understanding: 'user', progress: 10, phase: 'old', confidence: 'low' },
+    effective: { understanding: 'user', phase: 'old', progress: 10, confidence: 'low' },
+    metrics: { progress: 25, phase: 'new', confidence: 'medium' },
+  })
+  assert.equal(appliedMetrics.base.progress, 25)
+  assert.equal(appliedMetrics.base.phase, 'new')
+  assert.equal(appliedMetrics.base.confidence, 'medium')
+  assert.deepEqual(appliedMetrics.overrides, { understanding: 'user' })
 })
 
 test('model bridge supports prepareCall, stream fallback, finish handling, and pressure fallbacks', async () => {

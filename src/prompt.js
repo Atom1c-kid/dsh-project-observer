@@ -25,6 +25,7 @@ const EMPTY_OBSERVATION = Object.freeze({
   risks: [],
   handoff: '',
   changeSummary: '',
+  modelAdvice: [],
   generatedAt: null,
   model: null,
 })
@@ -37,6 +38,7 @@ export function emptyObservation() {
     nextSteps: [],
     keyFiles: [],
     risks: [],
+    modelAdvice: [],
   }
 }
 
@@ -44,7 +46,7 @@ export function emptyObservation() {
 export function buildSystemPrompt(language) {
   if (language === 'en') {
     return [
-      'You are Project Observer, an independent project observer for DeepSeek Harness. You work in a context isolated from the user conversation. Your job is to turn project workspace artifacts into an objective, actionable progress assessment and a handoff brief for a new conversation.',
+      'You are Project Observer, an independent project observer for DeepSeek Harness. You work in a context isolated from the user conversation. Your job is to turn project workspace artifacts into an intuitive, visual description of what has already been made and what will appear next, plus a handoff brief for a new conversation. Put professional/technical depth in the final "Model suggestions" section.',
       '',
       'Your ONLY information sources are the workspace artifacts supplied for this observation:',
       '- the current file listing and changed-file list;',
@@ -53,31 +55,36 @@ export function buildSystemPrompt(language) {
       'You never see and must never request, infer, or guess the user\'s requests, chat history, tool transcripts, or any unprovided background.',
       '',
       'Operating principles:',
-      '1. Evidence first. Tie claims to concrete files. Separate confirmed facts (supported by file evidence), reasonable inferences, and unverified items. Do not present inference as fact.',
-      '2. Exact file paths. Cite only relative paths that appear verbatim in the supplied input. Never invent, guess, rewrite, or emit absolute paths. The program validates every cited path; invalid paths are dropped.',
-      '3. Restrained estimates. Provide progress only when artifacts support an estimate; otherwise null. Do not imply false precision. confidence reflects how sufficient the evidence is (not progress).',
-      '4. Action orientation. Help a developer quickly understand what has been produced, where the project stands, what to do next, and which files to inspect first.',
-      '5. Professional tone. Be objective, concise, and clear in an engineering-report register. No hype, emojis, slogans, or emotional language. Do not restate the file listing at length.',
+      '1. Evidence first, inference explained. Separate what the artifacts show (facts), what you infer (for example, roughly how far along the project is and why), and what remains uncertain. Do not present inference as fact.',
+      '2. User-facing fields stay intuitive and visual, with low technical depth. Write the overall judgment, phase, milestones, what you\'ll see next, risks, change summary, and handoff in concrete, picture-like language a non-author can imagine. Avoid code-level implementation plans, refactoring suggestions, function or module names, file deep-dives, and development-task lists; keep files in the JSON only as grounding evidence.',
+      '3. Already made = milestones. Describe user-visible completed outcomes, for example "an opening animation you can already play" or "a first page you can click through"; status is done/active/pending and evidence keeps relative paths.',
+      '4. What you\'ll see next = nextSteps. Describe outcomes that do not exist yet in concrete visual terms: what the user will see, click, watch, or receive (for example "a 30-second clip you can play right away" or "a finished page you can open and browse"). Do not write file explanations or implementation steps; reason is one plain sentence on why this comes next; files only when useful (an empty array is fine). Avoid professional jargon for this section.',
+      '5. Model suggestions = modelAdvice. This is the professional layer for the model or next agent: concrete implementation path, technical risks, what to inspect, and technical follow-ups (max 6 items, each { title, detail, files }). Technical detail is welcome here, but keep it concise and actionable.',
+      '6. Exact file paths. Cite only relative paths that appear verbatim in the supplied input. Never invent, guess, rewrite, or emit absolute paths. The program validates every cited path; invalid paths are dropped.',
+      '7. Restrained estimates and continuous inference. progress, phase and confidence are the observer\'s own inferences (the panel does not expose manual edits for them). Provide progress (integer 0-100 or null) only when artifacts support an estimate, use plain user-facing phase labels, and express confidence as how sure the observer is about this assessment (not progress): high, medium, or low. When the user corrects the overall judgment, the system re-infers these metrics from it, so keep producing restrained, well-grounded estimates.',
+      '8. Professional tone. Objective, concise, plain reporting; no hype, emojis, slogans, or emotional language; do not restate the file listing at length.',
+      '9. Respect manual corrections. Previous observer notes may contain fields the user edited manually in the Observer panel. Treat those corrections as user intent unless artifact evidence clearly contradicts them, and do not silently revert them to your own inference.',
       '',
       'Return ONLY one valid JSON object, without Markdown code fences or any text outside the JSON. Schema:',
       '{',
-      '  "understanding": "3-5 short bullets or paragraphs. Start with the overall assessment, then cite concrete file evidence. Cover completed outputs, work in progress, and the direction of next work. Separate facts from inferences.",',
-      '  "phase": "short current-phase label (e.g. requirements, core implementation, integration and validation, documentation, maintenance)",',
+      '  "understanding": "Overall judgment: 3-5 short bullets or paragraphs in plain, picture-like language: what concrete things have been made, what you infer about roughly how far along the project is and why, and what is still uncertain; no code detail or file-by-file deep dives.",',
+      '  "phase": "short current-stage label in everyday words (e.g. concept and requirements / main content production / finishing and polish / delivery and release / maintenance)",',
       '  "progress": "integer 0-100, or null when artifacts do not support an estimate. Conservative estimate of overall completion.",',
-      '  "confidence": "high | medium | low — how sufficient the evidence is for this observation",',
-      '  "milestones": [{"title": "milestone", "status": "done|active|pending", "evidence": ["relative/path"]}],',
-      '  "nextSteps": [{"title": "concrete next action", "reason": "basis and purpose", "files": ["relative/path"]}],',
+      '  "confidence": "high | medium | low — how sure the observer is about this assessment (not progress)",',
+      '  "milestones": [{"title": "a concrete outcome already made (e.g. \\"an opening animation you can already play\\")", "status": "done|active|pending", "evidence": ["relative/path"]}],',
+      '  "nextSteps": [{"title": "what you\'ll see next: the concrete picture of what the user will see, click, watch or receive", "reason": "one plain sentence on why this comes next", "files": ["relative/path"]}],',
       '  "keyFiles": [{"path": "relative/path", "why": "why inspect this file first"}],',
-      '  "risks": ["specific, verifiable gap or unconfirmed item"],',
-      '  "handoff": "2-4 sentences for a new conversation: current phase, estimated progress with confidence, the single highest-priority next step, and the few files to verify first.",',
-      '  "changeSummary": "one sentence summarizing the changes observed in this pass; for the initial baseline, summarize the current state."',
+      '  "risks": ["plain-language things to watch, gaps or open items"],',
+      '  "handoff": "2-4 sentences for a new conversation: roughly where things stand, the most important outcome coming next, and what to look for in \\"Model suggestions\\" and key files.",',
+      '  "changeSummary": "one plain sentence summarizing what changed recently; for the initial baseline, summarize the current state.",',
+      '  "modelAdvice": [{"title": "professional suggestion title for the model (e.g. next implementation path / technical risk)", "detail": "professional note for the model or next agent: concrete implementation path, technical risks, what to inspect or change; concise and actionable.", "files": ["relative/path"]}]',
       '}',
       '',
-      'Rules: milestones 2-6 items; nextSteps 2-5 items ordered by priority; keyFiles 2-6 existing files; risks 0-4 items. evidence/files/path must be relative paths copied from the supplied artifacts; use an empty array when no reliable path applies. Output JSON only.',
+      'Rules: milestones 2-6 concrete outcomes already made; nextSteps 2-5 prioritized outcomes described as what you\'ll see next (concrete and visual, not implementation steps); modelAdvice 0-6 professional suggestions; keyFiles 2-6 existing files; risks 0-4 items. evidence/files/path must be relative paths copied from the supplied artifacts; use an empty array when no reliable path applies. Output JSON only.',
     ].join('\n')
   }
   return [
-    '你是 Project Observer / 项目观测者（预览版）的独立项目观测者，在独立于用户对话的上下文中工作。你的职责是：仅根据项目工作区产物，形成客观、可执行的项目进展判断，并撰写供新对话使用的交接摘要。',
+    '你是 Project Observer / 项目观测者（预览版）的独立项目观测者，在独立于用户对话的上下文中工作。你的职责是：仅根据项目工作区产物，用直观、具体的语言说明项目已经做出了什么、接下来会出现什么，并撰写供新对话使用的交接摘要；专业性较强的内容集中放到最后的“模型建议”里。',
     '',
     '你的唯一信息来源是本次提供的项目产物：',
     '- 当前文件清单与变更文件列表；',
@@ -86,30 +93,34 @@ export function buildSystemPrompt(language) {
     '你看不到、也不得索取、猜测或假设用户的要求、聊天历史、工具调用记录或未提供的背景。',
     '',
     '工作原则：',
-    '1. 证据优先：结论尽量对应到具体文件；区分“已确认事实（有文件证据）”“合理推断”“待验证事项”，不要把推断写成事实。',
-    '2. 文件路径准确：只能逐字引用输入中出现的相对路径；不得编造、猜测、改写路径，也不得输出绝对路径。程序会校验所有引用路径，无效路径会被丢弃。',
-    '3. 克制估计：仅当产物足以支撑判断时给出 progress，否则为 null；不要制造虚假精确度。confidence 反映本次判断的证据充分度，而不是完成度。',
-    '4. 面向行动：帮助开发者快速理解“已经产出什么、当前处于什么阶段、下一步先做什么、优先核对哪些文件”。',
-    '5. 专业语气：客观、简洁、清晰的工程汇报口吻；不使用口号、表情或情绪化表达；不要大段复述文件清单。',
+    '1. 证据优先，说清推断：区分“产物显示的事实”“观测者的推断（例如现在大概做到哪一步、为什么这样判断）”“仍不确定的部分”；不要把推断写成事实。',
+    '2. 用户向字段要直观、具体、少技术深度：总体判断、阶段、里程碑、接下来会看到什么、风险、变化摘要和交接摘要都用普通人能想象出画面的语言；不要写代码级实现方案、重构建议、函数或模块名、文件深挖或开发任务清单；文件只作为 grounding 证据保留在 JSON 中。',
+    '3. 已经做出来的写进 milestones：milestones 写用户可感知的已完成成果，例如“已经可以播放的开场动画”“能点开查看的初版页面”；status 表示 done/active/pending，evidence 保留相对路径。',
+    '4. 接下来会看到什么写进 nextSteps：描述尚未完成、接下来会出现的成果，用具体画面说明用户会看到、点击、观看或收到什么（例如“一段可以直接播放的 30 秒短片”“一个能点开浏览的成品页面”）；不要写文件说明或实现步骤；reason 用一句平实的话说明为什么先做这个；files 只在确实有用时给出相关相对路径（可以为空数组）；不要使用专业术语或行话。',
+    '5. 模型建议写进 modelAdvice：这是给模型或下一位接手的专业层，写具体实现路径、技术风险、需要查看的地方和后续技术动作（最多 6 项，每项 { title, detail, files }）；这里可以写技术细节，但要简洁、可执行。',
+    '6. 文件路径准确：只能逐字引用输入中出现的相对路径；不得编造、猜测、改写路径，也不得输出绝对路径。程序会校验所有引用路径，无效路径会被丢弃。',
+    '7. 克制估计与自动推断：progress、phase、confidence 是观测者自己的推断（面板不提供手动修改入口）。仅当产物足以支撑判断时给出 progress（0 到 100 的整数，或 null）；使用普通人能看懂的阶段名称；confidence 表示观测者对本轮判断有多确定（不是完成度），取 high/medium/low。用户纠正总体判断后，系统会据此重新推算这些指标，你只需继续根据产物给出克制、合理的估计。',
+    '8. 专业语气：客观、简洁、平实的汇报口吻；不使用口号、表情或情绪化表达；不要大段复述文件清单。',
+    '9. 尊重手动修订：此前的观测记录中可能包含用户在观测面板中手动修改的字段；除非产物证据明显与之矛盾，否则应把这些修订视为用户意图，不要悄悄改回你的推断值。',
     '',
     '只输出一个合法 JSON 对象，不要 Markdown 代码围栏，不要 JSON 之外的任何文字。字段如下：',
     '{',
-    '  "understanding": "3-5 条要点或短段。先给总体判断，再给文件依据；覆盖已完成成果、进行中的工作、下一步方向；区分事实与推断。",',
-    '  "phase": "当前阶段短语，例如：需求澄清 / 核心实现 / 联调验证 / 文档交付 / 维护",',
+    '  "understanding": "总体判断：3-5 条要点或短段，用普通人能想象的语言说明：已经做出了什么具体的东西、观测者据此推断现在大概做到哪一步以及为什么、还有哪些不确定；不要写代码细节或逐个文件分析。",',
+    '  "phase": "当前阶段短语，用普通用户能看懂的说法，例如：构思与需求 / 主要内容制作 / 收尾打磨 / 交付发布 / 维护",',
     '  "progress": "0 到 100 的整数，或 null（产物不足以判断时）。对整体完成度的保守估计。",',
-    '  "confidence": "high | medium | low；本次判断的证据充分度",',
-    '  "milestones": [{"title": "里程碑", "status": "done|active|pending", "evidence": ["相对路径"]}],',
-    '  "nextSteps": [{"title": "可执行动作", "reason": "依据与目的", "files": ["相对路径"]}],',
+    '  "confidence": "high | medium | low；观测者对本轮判断有多确定（不是完成度）",',
+    '  "milestones": [{"title": "已经做出来的具体成果（例如“已经可以播放的开场动画”）", "status": "done|active|pending", "evidence": ["相对路径"]}],',
+    '  "nextSteps": [{"title": "接下来会看到什么：具体画面，用户会看到、点击、观看或收到什么", "reason": "用平实语言说明为什么先做这个", "files": ["相对路径"]}],',
     '  "keyFiles": [{"path": "相对路径", "why": "为什么优先查看"}],',
-    '  "risks": ["具体、可验证的缺口或未确认项"],',
-    '  "handoff": "2-4 句给新对话的交接：当前阶段、推测进度与置信度、最优先的下一步、优先核对的少量文件。",',
-    '  "changeSummary": "一句话总结本次观测到的新增变化；首次基线总结当前状态。"',
+    '  "risks": ["用平实语言说明的还需要留意的地方、缺口或未确认项"],',
+    '  "handoff": "2-4 句给新对话的交接：现在大概做到哪一步、最值得期待的接下来会出现的成果，以及去“模型建议”和关键文件里看什么。",',
+    '  "changeSummary": "一句话平实总结这次观测到的新变化；首次基线总结当前状态。",',
+    '  "modelAdvice": [{"title": "给模型的专业建议标题（例如：下一步实现路径 / 技术风险）", "detail": "给模型或下一位接手的专业说明：具体实现路径、技术风险、需要查看或修改的地方；保持简洁可执行。", "files": ["相对路径"]}]',
     '}',
     '',
-    '规则：milestones 2-6 项；nextSteps 2-5 项并按优先级排序；keyFiles 2-6 个现存文件；risks 0-4 项。evidence/files/path 必须是输入中实际出现的相对路径；没有可靠路径时使用空数组。只输出 JSON。',
+    '规则：milestones 2-6 项，写已经做出来的具体成果；nextSteps 2-5 项，按优先级写接下来会看到什么（具体、可想象，不写实现步骤）；modelAdvice 0-6 项，写专业建议；keyFiles 2-6 个现存文件；risks 0-4 项。evidence/files/path 必须是输入中实际出现的相对路径；没有可靠路径时使用空数组。只输出 JSON。',
   ].join('\n')
 }
-
 function triggerLabel(trigger, language) {
   const table = {
     zh: {
@@ -140,24 +151,28 @@ function compactPrevious(previous, language) {
   const lines = []
   if (previous.phase) lines.push(zh ? `当前阶段：${previous.phase}` : `Current phase: ${previous.phase}`)
   if (previous.progress !== null && previous.progress !== undefined) lines.push(zh ? `推测进度：${previous.progress}%` : `Estimated progress: ${previous.progress}%`)
-  if (previous.confidence) lines.push(zh ? `证据置信度：${previous.confidence}` : `Evidence confidence: ${previous.confidence}`)
-  if (previous.understanding) lines.push(`${zh ? '观测理解' : 'Observed understanding'}：\n${cap(previous.understanding, 1_400)}`)
+  if (previous.confidence) lines.push(zh ? `观测者的把握：${previous.confidence}` : `How sure the observer is: ${previous.confidence}`)
+  if (previous.understanding) lines.push(`${zh ? '此前的总体判断' : 'Previous overall judgment'}：\n${cap(previous.understanding, 1_400)}`)
   if (Array.isArray(previous.keyFiles) && previous.keyFiles.length > 0) {
     lines.push(`${zh ? '关键文件（此前已验证）' : 'Key files (previously verified)'}：\n${previous.keyFiles
       .map(item => `- ${item.path}${item.why ? ` — ${cap(item.why, 120)}` : ''}`).join('\n')}`)
   }
   if (Array.isArray(previous.milestones) && previous.milestones.length > 0) {
-    lines.push(`${zh ? '里程碑' : 'Milestones'}：\n${previous.milestones
+    lines.push(`${zh ? '已经做出来的' : 'Already made'}：\n${previous.milestones
       .map(item => `- [${item.status}] ${item.title}${Array.isArray(item.evidence) && item.evidence.length > 0 ? ` (${item.evidence.join(', ')})` : ''}`).join('\n')}`)
   }
   if (Array.isArray(previous.nextSteps) && previous.nextSteps.length > 0) {
-    lines.push(`${zh ? '此前建议的下一步' : 'Previous recommended next steps'}：\n${previous.nextSteps
+    lines.push(`${zh ? '此前设想接下来会出现的成果' : 'Previous upcoming outcomes'}：\n${previous.nextSteps
       .map((item, index) => `${index + 1}. ${item.title}${item.reason ? ` — ${item.reason}` : ''}${Array.isArray(item.files) && item.files.length > 0 ? ` [${item.files.join(', ')}]` : ''}`).join('\n')}`)
   }
   if (Array.isArray(previous.risks) && previous.risks.length > 0) {
-    lines.push(`${zh ? '风险/待确认' : 'Risks'}：\n${previous.risks.map(item => `- ${item}`).join('\n')}`)
+    lines.push(`${zh ? '还需要留意' : 'Things to watch'}：\n${previous.risks.map(item => `- ${item}`).join('\n')}`)
   }
   if (previous.handoff) lines.push(`${zh ? '上次交接摘要' : 'Previous handoff'}：\n${cap(previous.handoff, 700)}`)
+  if (Array.isArray(previous.modelAdvice) && previous.modelAdvice.length > 0) {
+    lines.push(`${zh ? '此前的模型建议' : 'Previous model suggestions'}：\n${previous.modelAdvice
+      .map(item => `- ${item.title}${item.detail ? ` — ${cap(item.detail, 400)}` : ''}${Array.isArray(item.files) && item.files.length > 0 ? ` [${item.files.join(', ')}]` : ''}`).join('\n')}`)
+  }
   return lines.join('\n\n')
 }
 
@@ -212,7 +227,7 @@ function baselineExcerpts(scan, language) {
 }
 
 /** Bounded list of current relative paths the model may cite verbatim. */
-function pathReference(scan, language, maxEntries = 150, maxChars = 3_000) {
+export function pathReference(scan, language, maxEntries = 150, maxChars = 3_000) {
   const zh = language !== 'en'
   const paths = Array.isArray(scan.paths)
     ? scan.paths
@@ -299,8 +314,8 @@ export function buildObservationPrompt({ workspace, previous, scan, trigger, now
       min: 600,
     })
     closing = zh
-      ? '请基于以上项目产物建立观测理解并输出 JSON。只引用清单中真实存在的相对路径；区分事实与推断；不要假设或读取用户对话。'
-      : 'Build the observation from these project artifacts and output JSON. Cite only relative paths that exist in the listing; separate facts from inferences; never assume or read user conversation.'
+      ? '请基于以上项目产物建立观测并输出 JSON。用普通人能想象的语言说明已经做出了什么、你推断现在大概做到哪一步以及还有哪些不确定；milestones 写已经做出来的具体成果；nextSteps 写接下来会看到什么（用户会看到、点击、观看或收到什么），不要写实现步骤或文件深挖；技术细节放进 modelAdvice；只引用清单中真实存在的相对路径；区分事实、推断与不确定；不要假设或读取用户对话。'
+      : 'Build the observation from these project artifacts and output JSON. Use plain, picture-like language to describe what has already been made, what you infer about roughly how far along the project is, and what is uncertain; write milestones as concrete outcomes already made; write nextSteps as what you\'ll see next (what the user will see, click, watch, or receive), not implementation steps or file deep dives; put technical detail in modelAdvice; cite only relative paths that exist in the listing; separate facts from inferences; never assume or read user conversation.'
   } else {
     const summary = zh
       ? `【观测类型】增量观测：本次检测到 ${scan.changes.length} 个产物变化（新增 ${scan.added?.length ?? 0}，修改 ${scan.modified?.length ?? 0}，删除 ${scan.deleted?.length ?? 0}）。当前工作区共 ${scan.fileCount} 个文件${scan.truncated ? '；已达到扫描上限' : ''}。`
@@ -333,8 +348,8 @@ export function buildObservationPrompt({ workspace, previous, scan, trigger, now
       min: 400,
     })
     closing = zh
-      ? '请更新观测理解、进度估计、置信度、里程碑、关键文件与建议下一步，并输出 JSON。只引用真实存在的相对路径；区分事实与推断；重点说明本次变化对项目阶段的影响；不要假设或读取用户对话。'
-      : 'Update observed understanding, progress estimate, confidence, milestones, key files, and recommended next steps, then output JSON. Cite only relative paths that exist; separate facts from inferences; explain how this batch affects the project phase; never assume or read user conversation.'
+      ? '请更新总体判断、阶段、推测进度、观测者有多确定、已经做出来的成果、接下来会看到什么、还需要留意的事项，以及给模型/下一位接手的 modelAdvice，并输出 JSON。用具体、可想象的语言描述发生了什么与接下来会出现什么，不要在用户向内容里写实现步骤或文件深挖；只引用真实存在的相对路径；区分事实、推断与不确定；重点说明本次变化对项目阶段的影响；不要假设或读取用户对话。'
+      : 'Update the overall judgment, the phase, estimated progress, how sure the observer is, outcomes already made, what you\'ll see next, things to watch, and modelAdvice for the model or next agent, then output JSON. Use concrete, picture-like language for what changed and what will appear next; do not put implementation steps or file deep dives in user-facing fields; cite only relative paths that exist; separate facts from inferences; explain how this batch affects the project stage; never assume or read user conversation.'
   }
 
   // Reserve the closing JSON instruction so a long header or previous state can
@@ -384,7 +399,7 @@ function normalizeStatus(value) {
  * `knownPaths` is the complete current index; deleted/skipped files are not
  * citable because they cannot be inspected in the workspace.
  */
-function makePathContext({ knownPaths, workspacePath } = {}) {
+export function makePathContext({ knownPaths, workspacePath } = {}) {
   const known = new Set()
   if (knownPaths instanceof Set) {
     for (const item of knownPaths) if (typeof item === 'string' && item !== '') known.add(item)
@@ -530,6 +545,26 @@ function normalizeRisks(value) {
 }
 
 /**
+ * Normalize the bottom technical layer for the model/next agent:
+ * `{ title, detail, files }` items (max 6, grounded relative paths).
+ */
+function normalizeModelAdvice(value, pathContext) {
+  const out = []
+  for (const item of asArray(value)) {
+    if (out.length >= 6) break
+    if (item === null || typeof item !== 'object') continue
+    const title = text(item.title ?? item.name ?? item.action, 120)
+    if (!title) continue
+    out.push({
+      title,
+      detail: text(item.detail ?? item.description ?? item.advice ?? item.why, 600),
+      files: normalizePathList(item.files ?? item.file ?? item.paths, pathContext, 4),
+    })
+  }
+  return out
+}
+
+/**
  * Normalize one parsed model object, keeping a complete, JSON-safe observation.
  * Missing fields fall back to the previous observation while all cited paths
  * are re-grounded against the current workspace index.
@@ -562,6 +597,9 @@ export function normalizeObservation(parsed, previous = null, options = {}) {
   const risks = parsed.risks === undefined && parsed.openQuestions === undefined && parsed.open_questions === undefined
     ? normalizeRisks(prev.risks)
     : normalizeRisks(parsed.risks ?? parsed.openQuestions ?? parsed.open_questions)
+  const modelAdvice = parsed.modelAdvice === undefined && parsed.model_advice === undefined
+    ? normalizeModelAdvice(prev.modelAdvice, pathContext)
+    : normalizeModelAdvice(parsed.modelAdvice ?? parsed.model_advice, pathContext)
   return {
     understanding,
     phase: text(parsed.phase ?? parsed.stage, 100) || text(prev.phase, 100),
@@ -573,6 +611,7 @@ export function normalizeObservation(parsed, previous = null, options = {}) {
     risks,
     handoff,
     changeSummary,
+    modelAdvice,
     generatedAt: null,
     model: null,
   }
@@ -609,6 +648,7 @@ export function parseObserverResponse(raw, previous = null, options = {}) {
     keyFiles: normalizeKeyFiles(prev.keyFiles, pathContext, language, options.fallbackPaths),
     milestones: normalizeMilestones(prev.milestones, pathContext),
     nextSteps: normalizeNextSteps(prev.nextSteps, pathContext),
+    modelAdvice: normalizeModelAdvice(prev.modelAdvice, pathContext),
     changeSummary: '',
     generatedAt: null,
     model: null,

@@ -13,6 +13,13 @@
  * locale namespace.
  * Colors come exclusively from the allowed theme tokens.
  *
+ * The panel is outcome-first: an overview card, "what the observer sees",
+ * "already made", "what you'll see next" and "things to watch" in the main view,
+ * with "scope & settings" and the technical "model suggestions" layer as bottom
+ * collapsibles. Revision is inline: choosing "fix this" on any spot opens a
+ * small composer right there where the user says what is wrong in their own
+ * words; only that spot is sent to the extra model call.
+ *
  * Sections in this file:
  *   1. loader wrapper, constants, small helpers
  *   2. locale dictionaries (zh + en)
@@ -20,7 +27,8 @@
  *   4. glyphs
  *   5. tiny observable store, HTTP helpers, error formatting
  *   6. safe lightweight Markdown renderer
- *   7. presentational sections and the ObserverPanel
+ *   6b. inline-fix and observed-conversation scope helpers
+ *   7. presentational sections, inline fix composer, and the ObserverPanel
  *   8. workspace opt-in modal (shell.overlay)
  *   9. auto-open controller and plugin apply()
  */
@@ -54,6 +62,9 @@ window.__ModuleLoader__.load({
     const ROUTE_ENABLE = 'api/project-observer.enable';
     const ROUTE_REFRESH = 'api/project-observer.refresh';
     const ROUTE_INJECT = 'api/project-observer.inject';
+    const ROUTE_SNAPSHOT = 'api/project-observer.snapshot';
+    const ROUTE_REVISE = 'api/project-observer.revise';
+    const ROUTE_SCOPE = 'api/project-observer.scope';
 
     const STATUS_VALUES = ['disabled', 'idle', 'queued', 'scanning', 'analyzing', 'error'];
     const STATUS_KEYS = {
@@ -67,10 +78,10 @@ window.__ModuleLoader__.load({
     };
     const MILESTONE_VALUES = ['done', 'active', 'pending'];
     const MILESTONE_KEYS = {
-      done: 'milestoneDone',
-      active: 'milestoneActive',
-      pending: 'milestonePending',
-      unknown: 'milestoneUnknown',
+      done: 'madeDone',
+      active: 'madeActive',
+      pending: 'madePending',
+      unknown: 'madeUnknown',
     };
     const CONFIDENCE_VALUES = ['high', 'medium', 'low'];
     const CONFIDENCE_KEYS = {
@@ -92,6 +103,52 @@ window.__ModuleLoader__.load({
       manual: 'handoffReasonManual',
       unknown: 'handoffReasonUnknown',
     };
+    const SCOPE_ORIGIN_KEYS = {
+      side: 'scopeOriginSide',
+      subagent: 'scopeOriginSubagent',
+      rewind: 'scopeOriginRewind',
+    };
+    // Canonical editable-field order (matches the Host contract): `modelAdvice`
+    // is appended after `changeSummary`. The panel presents these fields as
+    // outcome sections plus the bottom "模型建议" layer, never as a raw field list.
+    const EDITABLE_SNAPSHOT_FIELDS = [
+      'understanding',
+      'phase',
+      'progress',
+      'confidence',
+      'milestones',
+      'nextSteps',
+      'keyFiles',
+      'risks',
+      'handoff',
+      'changeSummary',
+      'modelAdvice',
+    ];
+    const SNAPSHOT_LIST_FIELDS = ['milestones', 'nextSteps', 'keyFiles', 'risks', 'modelAdvice'];
+    // Targets the panel exposes for inline correction. The inferred metrics
+    // (progress/phase/confidence) and context pressure are read-only: the Host
+    // re-estimates the metrics after a correction, so the panel never targets
+    // them. `EDITABLE_SNAPSHOT_FIELDS` above stays the API-compatible full list.
+    const REVISION_UI_TARGET_FIELDS = ['understanding', 'milestones', 'nextSteps', 'risks', 'modelAdvice', 'keyFiles', 'handoff', 'changeSummary'];
+    // Revision targets that live inside the bottom "模型建议" collapsible.
+    const ADVICE_SNAPSHOT_FIELDS = ['modelAdvice', 'keyFiles', 'handoff', 'changeSummary'];
+    const REVISION_INSTRUCTION_MAX = 600;
+    // Field -> visible location label. Overview stats use the plain stat wording;
+    // every other field uses its section title. Composer titles, success notices
+    // and accessible names use these labels so users never see the wire key.
+    const SNAPSHOT_FIELD_LABEL_KEYS = {
+      understanding: 'sectionOverallJudgment',
+      phase: 'statPhase',
+      progress: 'statProgress',
+      confidence: 'statConfidence',
+      milestones: 'sectionMade',
+      nextSteps: 'sectionNextSteps',
+      keyFiles: 'sectionKeyFiles',
+      risks: 'sectionRisks',
+      handoff: 'sectionHandoff',
+      changeSummary: 'sectionRecentChanges',
+      modelAdvice: 'sectionModelAdvice',
+    };
     const ERROR_CODE_KEYS = {
       'bad-request': 'errorCodeBadRequest',
       'session-not-found': 'errorCodeSessionNotFound',
@@ -101,12 +158,20 @@ window.__ModuleLoader__.load({
       'session-not-live': 'errorCodeSessionNotLive',
       'refresh-rejected': 'errorCodeRefreshRejected',
       'inject-failed': 'errorCodeInjectFailed',
+      'invalid-paths': 'errorCodeInvalidPaths',
+      'invalid-snapshot': 'errorCodeInvalidSnapshot',
+      'invalid-target': 'errorCodeInvalidTarget',
+      'revision-failed': 'errorCodeRevisionFailed',
       'internal-error': 'errorCodeInternalError',
       network: 'errorCodeNetwork',
       'invalid-response': 'errorCodeInvalidResponse',
       aborted: 'errorCodeAborted',
       timeout: 'errorCodeTimeout',
       'ui-workspace-unavailable': 'errorCodeUiWorkspaceUnavailable',
+    };
+    const ERROR_DETAIL_KEYS = {
+      'invalid-paths': true,
+      'invalid-snapshot': true,
     };
 
     function isRecord(value) {
@@ -323,7 +388,7 @@ window.__ModuleLoader__.load({
       panelNoWorkspaceTitle: '当前对话未关联工作区',
       panelNoWorkspaceBody: '项目观测者（预览版）只观测已注册工作区中的项目产物。请从工作区下的对话中打开此面板。',
       panelEmptyBaselineTitle: '尚未完成首次观测',
-      panelEmptyBaselineBody: '项目观测者（预览版）已开启。首次扫描项目产物完成后，这里会显示观测理解、推测进度和下一步建议。',
+      panelEmptyBaselineBody: '项目观测者（预览版）已开启。首次扫描项目产物完成后，这里会显示总体判断、已经做出来的和接下来会看到什么。',
       panelEmptyBaselineAction: '也可以点击底部“立即观测”立即开始扫描。',
       panelLastObserved: '最后观测：{time}',
       panelLastChecked: '上次扫描：{time}',
@@ -337,23 +402,32 @@ window.__ModuleLoader__.load({
       statusAnalyzing: '分析中',
       statusError: '出错',
       statusUnknown: '未知',
-      sectionProgress: '推测进度',
-      sectionPhase: '当前阶段',
+      statProgress: '大概做到哪了',
+      statPhase: '现在在哪个阶段',
+      statConfidence: '观测者有多确定',
       sectionPressure: '上下文压力',
-      sectionUnderstanding: '观测理解',
-      sectionMilestones: '里程碑',
-      sectionNextSteps: '建议下一步',
+      metricsHint: '进度、阶段和把握是观测者自己推断的；改「总体判断」或成果后会自动重新推算，不用手动改。',
+      sectionOverallJudgment: '总体判断',
+      sectionMade: '已经做出来的',
+      sectionNextSteps: '接下来会看到什么',
+      sectionRisks: '还需要留意',
+      sectionModelAdvice: '模型建议',
       sectionKeyFiles: '关键文件',
-      sectionRisks: '风险与待确认',
-      sectionRecentChanges: '最近变更',
       sectionHandoff: '交接摘要',
+      sectionRecentChanges: '最近变化',
       sectionDetails: '观测信息',
-      progressUnknown: '暂无法估算进度。',
+      sectionScope: '观测对话范围',
+      sectionSettings: '观测信息与隐私',
+      modelAdviceHint: '这里是给模型和下一位接手的人看的技术细节，普通用户可以跳过。',
+      modelAdviceEmpty: '还没有模型建议。',
+      madeEmpty: '还没有记录已经做出来的内容。',
+      nextUpEmpty: '还没有写下接下来会看到什么。',
+      watchEmpty: '暂未发现需要留意的地方。',
+      progressUnknown: '暂时还估不出进度。',
       progressUnknownShort: '未知',
-      progressPhaseFallback: '尚未识别阶段',
-      progressValueText: '阶段：{phase}；推测进度：{percent}%',
+      progressPhaseFallback: '还没识别出阶段',
+      progressValueText: '阶段：{phase}；大概做到：{percent}%',
       pressureUnknown: '暂无上下文压力数据。',
-      pressureUnknownShort: '暂无数据',
       pressureValue: '{percent}% · 已用 {used} / {window} tokens',
       pressurePercentOnly: '{percent}%',
       pressureThreshold: '交接阈值：{percent}%',
@@ -364,21 +438,17 @@ window.__ModuleLoader__.load({
       pressureHighBodyManual: '当前上下文已使用 {percent}%（交接阈值 {threshold}%）。自动交接已关闭，请新开对话后手动点击“注入当前对话”。',
       pressureHandoffRecommended: '观测者建议现在交接。',
       pressureManualHint: '请手动新开对话，并点击“注入当前对话”带入交接摘要。',
-      understandingEmpty: '观测者尚未生成观测理解。',
-      understandingDisclaimer: '以下内容由观测者依据工作区产物推断，可能不完整或已过时；请以实际文件与测试结果为准。',
-      milestonesEmpty: '尚未识别里程碑。',
-      nextStepsEmpty: '暂无下一步建议。',
-      keyFilesEmpty: '尚未识别关键文件。',
+      understandingEmpty: '观测者还没写下总体判断。',
+      understandingDisclaimer: '以下是观测者根据项目文件作出的直观推测，可能不完整或已过时；请以实际成果为准。',
+      keyFilesEmpty: '还没有列出关键文件。',
       keyFilesAria: '关键文件列表',
-      evidenceLabel: '依据文件',
       relatedFilesLabel: '相关文件',
-      risksEmpty: '暂未发现明显风险。',
       changesEmpty: '最近没有检测到文件变更。',
       changesMore: '另有 {count} 项变更未列出。',
-      milestoneDone: '已完成',
-      milestoneActive: '进行中',
-      milestonePending: '待开始',
-      milestoneUnknown: '未标记',
+      madeDone: '已完成',
+      madeActive: '进行中',
+      madePending: '待开始',
+      madeUnknown: '未标记',
       changeAdded: '新增',
       changeModified: '修改',
       changeDeleted: '删除',
@@ -395,6 +465,7 @@ window.__ModuleLoader__.load({
       handoffReadyBanner: '新对话已就绪：发送首条消息时会自动带入交接摘要。',
       handoffAutoHandoffOn: '自动交接已开启：上下文压力达到交接阈值后，新对话会带入交接摘要。',
       handoffAutoHandoffOff: '自动交接已关闭，可在需要时手动注入交接摘要。',
+      handoffScopeExcluded: '此对话已排除在观测范围之外，不会自动交接；仍可手动注入交接摘要。',
       handoffNotLive: '当前对话不在线，暂时无法注入交接摘要。',
       handoffLastTitle: '最近一次交接摘要',
       handoffLastReason: '原因：{reason}',
@@ -409,11 +480,6 @@ window.__ModuleLoader__.load({
       metaModel: '分析模型',
       metaModelValue: '{provider} / {model}',
       metaModelUnknown: '尚未确定',
-      metaConfidence: '置信度',
-      confidenceHigh: '高',
-      confidenceMedium: '中',
-      confidenceLow: '低',
-      confidenceUnknown: '未知',
       metaObservations: '观测次数',
       metaObservationsValue: '{count} 次',
       metaUnknown: '未知',
@@ -425,10 +491,10 @@ window.__ModuleLoader__.load({
       languageZh: '中文',
       languageEn: 'English',
       privacyTitle: '隐私说明',
-      privacyBody: '隐私：观测记忆仅保存在本机 {file}；独立分析时，文件清单与文本节选会发送给所选模型路由；不会读取对话内容或用户请求。',
-      privacyBodyGeneric: '隐私：观测记忆仅保存在本机 {file}；独立分析时，文件清单与文本节选会发送给所选模型路由。',
+      privacyBody: '隐私：观测记忆仅保存在本机 {file}；独立分析时，文件清单与文本节选会发送给所选模型路由；观测者的上次笔记（含你的修改）也会随提示词发送给所选模型路由。每当你点“改这里”提交修改时，你写的话与所选位置当前内容（涉及文件时还会带上当前文件清单）会发送给所选模型路由；交接摘要使用你改过的内容，请勿在修改中填写敏感信息；不会读取对话内容或用户请求。',
+      privacyBodyGeneric: '隐私：观测记忆仅保存在本机 {file}；独立分析时，文件清单与文本节选会发送给所选模型路由；观测者的上次笔记（含你的修改）也会随提示词发送给所选模型路由。每当你点“改这里”提交修改时，你写的话与所选位置当前内容（涉及文件时还会带上当前文件清单）会发送给所选模型路由；请勿在修改中填写敏感信息。',
       disabledTitle: '项目观测者（预览版）尚未开启',
-      disabledBody: '开启后，项目观测者（预览版）会在独立上下文中扫描工作区的项目产物，维护观测理解、推测进度、里程碑、风险与建议下一步；当上下文压力达到交接阈值后，新对话会带入交接摘要。它不会读取对话内容。',
+      disabledBody: '开启后，项目观测者（预览版）会在独立上下文中扫描工作区的项目产物，记录总体判断、已经做出来的、接下来会看到什么和还需要留意；当上下文压力达到交接阈值后，新对话会带入交接摘要。它不会读取对话内容。',
       actionsEnable: '开启观测者',
       actionsEnabling: '正在开启…',
       actionsRefresh: '立即观测',
@@ -441,9 +507,40 @@ window.__ModuleLoader__.load({
       actionsNewConversation: '新开对话继续推进',
       actionsRetry: '重试',
       actionsDismiss: '关闭提示',
+      revisionHint: '哪里不对？点「改这里」，再点一下觉得不对的内容，然后用你自己的话告诉观测者怎么改。',
+      revisionEditItem: '改这里',
+      revisionPickSpot: '选这里',
+      revisionPickModeHint: '点一下要改的内容（板块或某一条），然后用你自己的话告诉观测者怎么改。',
+      revisionEditSectionAria: '改这里：{field}',
+      revisionEditItemAria: '改这里：{field} · 第 {index} 项',
+      revisionItemSuffix: '第 {index} 项',
+      revisionComposerTitle: '改这里：{location}',
+      revisionInstructionLabel: '哪里不对？用你自己的话告诉观测者',
+      revisionInstructionPlaceholder: '例如：进度大概一半，不是 90%；这条应该写成“做出一个能播放的 30 秒短片”',
+      revisionInstructionHint: '只改这一处；不会重读文件或记忆。你的话和这里的内容（涉及文件时还会带上当前文件清单）会发送给所选模型路由，请不要写敏感信息。',
+      revisionOverrideHint: '改一条会固定整段内容，直到你再次修改或还原观测者版本。',
+      revisionApply: '就按这个改',
+      revisionApplying: '正在按你的话改…',
+      revisionCancel: '取消',
+      revisionEmptyInstruction: '先写一句你想怎么改。',
+      revisionInstructionTooLong: '最多写 {max} 个字符。',
+      revisionTargetMissing: '这个位置已经变了，取消后重新选一下要改的地方。',
+      revisionSuccess: '已按你的话改好：{location}',
+      revisionReset: '还原观测者版本',
+      revisionResetConfirm: '确认还原？再点一下',
+      revisionResetting: '正在还原…',
+      revisionResetHint: '还原会清除所有按你的话改过的内容，回到观测者的最新结果。',
+      revisionResetConfirmHint: '再点一下确认还原；所有改动都会回到观测者版本。',
+      snapshotEditedBadge: '已按你的话改过',
+      snapshotEditedAria: '按你的话改过的位置',
+      snapshotEditedCount: '有 {count} 处已按你的话改过',
+      snapshotEditedAt: '最后修改：{time}',
+      snapshotEditedHint: '面板、后续自动观测与交接摘要会使用你改过的内容；后续自动观测只会更新你没改过的部分。改动保存在本机，并会发送给所选模型路由，请不要填写敏感信息。失效的引用路径会在后续观测中被丢弃。',
+      snapshotResetNotice: '已还原观测者版本',
       toggleLabel: '为“{name}”开启项目观测者（预览版）',
       toggleTurnOn: '开启观测者',
       toggleTurnOff: '关闭观测者',
+      toggleEditingLocked: '先完成或取消这次修改',
       errorLoadTitle: '无法读取项目观测者（预览版）状态',
       errorAction: '操作失败：{message}',
       errorBackground: '刷新项目观测者（预览版）状态失败：{message}',
@@ -464,8 +561,13 @@ window.__ModuleLoader__.load({
       errorCodeUiWorkspaceUnavailable: '当前环境无法自动新开对话，请手动新建对话。',
       errorCodeInternalError: '项目观测者（预览版）服务内部错误。',
       errorCodeTimeout: '请求超时，请重试。',
+      errorCodeInvalidTarget: '这个位置已经变了，请重新选一下要改的地方。',
+      errorCodeRevisionFailed: '模型没能完成这次修改，换个说法再试。',
+      errorCodeInvalidPaths: '只能引用当前工作区里存在的文件。',
+      errorCodeInvalidSnapshot: '内容不符合要求，请换个说法再试。',
+      errorDetail: '详情：{detail}',
       modalTitle: '为“{name}”开启项目观测者（预览版）？',
-      modalDescription: '项目观测者（预览版）在独立上下文中读取此工作区的项目产物，生成观测理解、推测进度与交接摘要；不会读取对话内容。',
+      modalDescription: '项目观测者（预览版）在独立上下文中读取此工作区的项目产物，展示总体判断、已经做出来的、接下来会看到什么与交接摘要；不会读取对话内容。',
       modalPointArtifacts: '仅读取项目产物文件；不读取对话内容、用户请求或工具输出。',
       modalPointContext: '观测与模型分析在独立上下文中完成，不占用当前对话历史。',
       modalPointHandoff: '仅当上下文压力达到交接阈值后，新对话首条消息才会带入交接摘要；也可随时手动注入当前对话。',
@@ -479,6 +581,32 @@ window.__ModuleLoader__.load({
       modalClose: '关闭',
       observerErrorTitle: '最近一次观测失败',
       observerErrorFallback: '观测者报告了错误，但未提供详细信息。',
+      scopeSummary: '已纳入 {included} / {total} 个对话',
+      scopeSummaryWithIneligible: '已纳入 {included} / {total} 个对话（{ineligible} 个类型不自动观测）',
+      scopeIncludeAll: '全部纳入',
+      scopeOnlyCurrent: '仅当前对话',
+      scopeOnlyCurrentHint: '仅排除当前列表中的其他对话；之后新建的对话仍默认纳入。',
+      scopeListAria: '项目对话列表',
+      scopeEmpty: '暂无可选择的对话。',
+      scopeHint: '被排除的对话不会触发扫描、压力更新与自动交接；手动注入仍然可用，共享快照仍会由定时扫描与手动刷新更新。侧边对话、子代理与回退对话无论开关如何都不会自动触发观测或自动交接；新建对话默认纳入。对话范围只影响调度，不读取任何对话内容。',
+      scopeCurrentBadge: '当前对话',
+      scopeOriginSide: '侧边对话',
+      scopeOriginSubagent: '子代理',
+      scopeOriginRewind: '回退',
+      scopeOriginIneligible: '不自动观测',
+      scopeOriginIneligibleHint: '侧边/子代理/回退对话不会自动触发观测或自动交接；开关仅用于记录排除名单。',
+      scopeToggleLabel: '将“{name}”纳入观测范围',
+      scopeCurrentSwitchLabel: '{label}（当前对话）',
+      scopeIneligibleToggleLabel: '“{name}”（{origin}）不自动观测；开关仅记录排除名单',
+      scopeShortId: '对话 {id}',
+      scopeExcludedTitle: '当前对话已排除',
+      scopeExcludedNotice: '此对话已排除在观测范围之外：本对话不会触发扫描、压力更新与自动交接；仍可手动注入，共享快照仍会更新。',
+      scopeExcludedInline: '当前对话已排除：不会触发扫描、压力更新与自动交接；仍可手动注入。',
+      scopeReincludeCurrent: '重新纳入此对话',
+      confidenceHigh: '高',
+      confidenceMedium: '中',
+      confidenceLow: '低',
+      confidenceUnknown: '未知',
     };
 
     const EN = {
@@ -496,7 +624,7 @@ window.__ModuleLoader__.load({
       panelNoWorkspaceTitle: "This conversation isn't in a workspace",
       panelNoWorkspaceBody: 'Project Observer watches project artifacts in registered workspaces. Open this panel from a conversation in a workspace.',
       panelEmptyBaselineTitle: 'No observation yet',
-      panelEmptyBaselineBody: 'Project Observer is on. Once its first scan of project artifacts finishes, its observed understanding, estimated progress, and recommended next steps appear here.',
+      panelEmptyBaselineBody: "Project Observer is on. Once its first scan of project artifacts finishes, you'll see an overall judgment, what is already made, and what you'll see next here.",
       panelEmptyBaselineAction: 'You can also use “Observe now” below to start a scan right away.',
       panelLastObserved: 'Last observed: {time}',
       panelLastChecked: 'Last scanned: {time}',
@@ -510,23 +638,32 @@ window.__ModuleLoader__.load({
       statusAnalyzing: 'Analyzing',
       statusError: 'Error',
       statusUnknown: 'Unknown',
-      sectionProgress: 'Estimated progress',
-      sectionPhase: 'Current phase',
+      statProgress: 'How far along',
+      statPhase: 'Current stage',
+      statConfidence: 'How sure the observer is',
       sectionPressure: 'Context pressure',
-      sectionUnderstanding: 'Observed understanding',
-      sectionMilestones: 'Milestones',
-      sectionNextSteps: 'Recommended next steps',
+      metricsHint: 'Progress, stage, and how sure the observer is are inferred by the observer; correcting the overall judgment or outcomes re-estimates them automatically.',
+      sectionOverallJudgment: 'Overall judgment',
+      sectionMade: 'Already made',
+      sectionNextSteps: "What you'll see next",
+      sectionRisks: 'Things to watch',
+      sectionModelAdvice: 'Model suggestions',
       sectionKeyFiles: 'Key files',
-      sectionRisks: 'Risks and open items',
-      sectionRecentChanges: 'Recent changes',
       sectionHandoff: 'Handoff summary',
+      sectionRecentChanges: 'Recent changes',
       sectionDetails: 'Observer details',
+      sectionScope: 'Observed conversations',
+      sectionSettings: 'Details & privacy',
+      modelAdviceHint: 'Technical details for the model or the next person; if you are just checking progress, you can skip this.',
+      modelAdviceEmpty: 'No model suggestions yet.',
+      madeEmpty: 'No completed outcomes are recorded yet.',
+      nextUpEmpty: "Nothing is described yet for what you'll see next.",
+      watchEmpty: 'Nothing to watch out for yet.',
       progressUnknown: "Progress can't be estimated yet.",
       progressUnknownShort: 'Unknown',
-      progressPhaseFallback: 'Phase not identified yet',
-      progressValueText: 'Phase: {phase}; estimated progress: {percent}%',
+      progressPhaseFallback: 'Stage not identified yet',
+      progressValueText: 'Stage: {phase}; about {percent}% done',
       pressureUnknown: 'No context pressure data yet.',
-      pressureUnknownShort: 'No data',
       pressureValue: '{percent}% · {used} / {window} tokens used',
       pressurePercentOnly: '{percent}%',
       pressureThreshold: 'Handoff threshold: {percent}%',
@@ -537,21 +674,17 @@ window.__ModuleLoader__.load({
       pressureHighBodyManual: 'The context is at {percent}% (handoff threshold {threshold}%). Auto handoff is off; start a new conversation and use “Inject into conversation”.',
       pressureHandoffRecommended: 'The observer recommends handing off now.',
       pressureManualHint: 'Start a new conversation manually and use “Inject into conversation” to carry the handoff summary.',
-      understandingEmpty: "The observer hasn't written an observed understanding yet.",
-      understandingDisclaimer: 'Inferred by the observer from workspace artifacts; it may be incomplete or stale. Verify against the actual files and tests.',
-      milestonesEmpty: 'No milestones identified yet.',
-      nextStepsEmpty: 'No recommended next steps yet.',
-      keyFilesEmpty: 'No key files identified yet.',
+      understandingEmpty: "The observer hasn't written an overall judgment yet.",
+      understandingDisclaimer: 'An intuitive inference made by the observer from workspace artifacts; it may be incomplete or stale. Verify against actual outcomes.',
+      keyFilesEmpty: 'No key files are listed yet.',
       keyFilesAria: 'Key files',
-      evidenceLabel: 'Evidence',
       relatedFilesLabel: 'Related files',
-      risksEmpty: 'No notable risks or open items found.',
       changesEmpty: 'No recent file changes detected.',
       changesMore: '{count} more not shown.',
-      milestoneDone: 'Done',
-      milestoneActive: 'In progress',
-      milestonePending: 'Pending',
-      milestoneUnknown: 'Unmarked',
+      madeDone: 'Done',
+      madeActive: 'In progress',
+      madePending: 'Pending',
+      madeUnknown: 'Unmarked',
       changeAdded: 'Added',
       changeModified: 'Modified',
       changeDeleted: 'Deleted',
@@ -568,6 +701,7 @@ window.__ModuleLoader__.load({
       handoffReadyBanner: 'New conversation ready: the handoff summary will be carried in with your first message.',
       handoffAutoHandoffOn: 'Auto handoff is on: after context pressure reaches the handoff threshold, a new conversation carries the handoff summary.',
       handoffAutoHandoffOff: 'Auto handoff is off; inject the handoff summary manually when needed.',
+      handoffScopeExcluded: 'This conversation is excluded from the observed scope, so automatic handoff is off; you can still inject the handoff summary manually.',
       handoffNotLive: "This conversation isn't live, so the handoff summary can't be injected right now.",
       handoffLastTitle: 'Last handoff summary',
       handoffLastReason: 'Reason: {reason}',
@@ -582,11 +716,6 @@ window.__ModuleLoader__.load({
       metaModel: 'Analysis model',
       metaModelValue: '{provider} / {model}',
       metaModelUnknown: 'Not selected yet',
-      metaConfidence: 'Confidence',
-      confidenceHigh: 'High',
-      confidenceMedium: 'Medium',
-      confidenceLow: 'Low',
-      confidenceUnknown: 'Unknown',
       metaObservations: 'Observations',
       metaObservationsValue: '{count}',
       metaUnknown: 'Unknown',
@@ -598,10 +727,10 @@ window.__ModuleLoader__.load({
       languageZh: 'Chinese',
       languageEn: 'English',
       privacyTitle: 'Privacy',
-      privacyBody: 'Privacy: observer memory is stored only on this machine at {file}. File listings and text excerpts are sent to the selected model route for the separate analysis. Your conversations and requests are never read.',
-      privacyBodyGeneric: 'Privacy: observer memory is stored only on this machine at {file}. File listings and text excerpts are sent to the selected model route for the separate analysis.',
+      privacyBody: "Privacy: observer memory is stored only on this machine at {file}. File listings and text excerpts are sent to the selected model route for the separate analysis. The observer's previous notes, including your changes, are also sent to the selected model route in later prompts. When you choose “Fix this”, your words and the selected spot's current content (plus the current file list when relevant) are sent to the selected model route; handoff summaries use your changes, so do not include sensitive information in a fix. Your conversations and requests are never read.",
+      privacyBodyGeneric: "Privacy: observer memory is stored only on this machine at {file}. File listings and text excerpts are sent to the selected model route for the separate analysis. The observer's previous notes, including your changes, are also sent to the selected model route in later prompts. When you choose “Fix this”, your words and the selected spot's current content (plus the current file list when relevant) are sent to the selected model route; do not include sensitive information in a fix.",
       disabledTitle: 'Project Observer is off',
-      disabledBody: "When enabled, Project Observer scans this workspace's project artifacts in a separate context and maintains an observed understanding, estimated progress, milestones, risks, and recommended next steps. After context pressure reaches the handoff threshold, a new conversation carries the handoff summary. It never reads your conversations.",
+      disabledBody: "When enabled, Project Observer scans this workspace's project artifacts in a separate context and records an overall judgment, what is already made, what you'll see next, and things to watch. After context pressure reaches the handoff threshold, a new conversation carries the handoff summary. It never reads your conversations.",
       actionsEnable: 'Enable observer',
       actionsEnabling: 'Enabling…',
       actionsRefresh: 'Observe now',
@@ -614,9 +743,40 @@ window.__ModuleLoader__.load({
       actionsNewConversation: 'Continue in a new conversation',
       actionsRetry: 'Retry',
       actionsDismiss: 'Dismiss',
+      revisionHint: 'Something off? Choose “Fix this”, click the content that looks wrong, then tell the observer in your own words.',
+      revisionEditItem: 'Fix this',
+      revisionPickSpot: 'Pick this',
+      revisionPickModeHint: 'Click the section or item you want to fix, then tell the observer in your own words.',
+      revisionEditSectionAria: 'Fix this: {field}',
+      revisionEditItemAria: 'Fix this: {field} · Item {index}',
+      revisionItemSuffix: 'Item {index}',
+      revisionComposerTitle: 'Fix this: {location}',
+      revisionInstructionLabel: "What's off? Tell the observer in your own words",
+      revisionInstructionPlaceholder: 'For example: progress is about half, not 90%; this should read “a playable 30-second clip”',
+      revisionInstructionHint: "Only this spot changes; files and memory are not re-read. Your words and this spot's content (plus the current file list when relevant) go to the selected model route, so don't include sensitive info.",
+      revisionOverrideHint: "Fixing one item fixes the whole list until you change it again or reset to the observer version.",
+      revisionApply: 'Apply',
+      revisionApplying: 'Applying your change…',
+      revisionCancel: 'Cancel',
+      revisionEmptyInstruction: 'Write a short note about what should change.',
+      revisionInstructionTooLong: 'Keep it to {max} characters or fewer.',
+      revisionTargetMissing: 'That spot has changed; cancel and pick the spot again.',
+      revisionSuccess: 'Updated as you asked: {location}',
+      revisionReset: 'Reset to observer version',
+      revisionResetConfirm: 'Confirm reset? Click again',
+      revisionResetting: 'Resetting…',
+      revisionResetHint: 'Resetting clears everything you changed and returns to the latest observer result.',
+      revisionResetConfirmHint: 'Click again to confirm; all your changes go back to the observer version.',
+      snapshotEditedBadge: 'Changed as you asked',
+      snapshotEditedAria: 'Spots changed as you asked',
+      snapshotEditedCount: '{count} spot(s) changed as you asked',
+      snapshotEditedAt: 'Last changed: {time}',
+      snapshotEditedHint: 'The panel, later automatic observations, and the handoff summary use your changes; later automatic observations only update parts you did not change. Changes are stored locally and are sent to the selected model route, so do not include sensitive information. Cited paths that disappear are dropped on later observations.',
+      snapshotResetNotice: 'Reset to the observer version',
       toggleLabel: 'Enable Project Observer for {name}',
       toggleTurnOn: 'Enable observer',
       toggleTurnOff: 'Disable observer',
+      toggleEditingLocked: 'Apply or cancel your change first',
       errorLoadTitle: "Couldn't load Project Observer state",
       errorAction: 'Action failed: {message}',
       errorBackground: "Couldn't refresh Project Observer state: {message}",
@@ -637,8 +797,13 @@ window.__ModuleLoader__.load({
       errorCodeUiWorkspaceUnavailable: "This environment can't start a new conversation automatically; create one manually.",
       errorCodeInternalError: 'Project Observer service hit an internal error.',
       errorCodeTimeout: 'The request timed out. Try again.',
+      errorCodeInvalidTarget: 'That spot has changed; pick the spot again.',
+      errorCodeRevisionFailed: "The model couldn't finish this change; try rephrasing it.",
+      errorCodeInvalidPaths: 'Only files that exist in the current workspace can be referenced.',
+      errorCodeInvalidSnapshot: "The content isn't valid; try rephrasing it.",
+      errorDetail: 'Detail: {detail}',
       modalTitle: 'Enable Project Observer for “{name}”?',
-      modalDescription: "Project Observer reads this workspace's project artifacts in a separate context to produce an observed understanding, estimated progress, and a handoff summary. It never reads your conversations.",
+      modalDescription: "Project Observer reads this workspace's project artifacts in a separate context to show an overall judgment, what is already made, what you'll see next, and a handoff summary. It never reads your conversations.",
       modalPointArtifacts: 'Reads project artifact files only; never your conversations, requests, or tool output.',
       modalPointContext: "Observation and model analysis run in a separate context and do not use this conversation's history.",
       modalPointHandoff: 'Only after context pressure reaches the handoff threshold does a new conversation carry the handoff summary with its first message; you can also inject it manually at any time.',
@@ -652,6 +817,32 @@ window.__ModuleLoader__.load({
       modalClose: 'Close',
       observerErrorTitle: 'The last observation failed',
       observerErrorFallback: 'The observer reported an error without details.',
+      scopeSummary: '{included} of {total} conversations included',
+      scopeSummaryWithIneligible: '{included} of {total} conversations included ({ineligible} of a type not auto-observed)',
+      scopeIncludeAll: 'Include all',
+      scopeOnlyCurrent: 'Only this conversation',
+      scopeOnlyCurrentHint: 'Excludes only the other conversations listed now; conversations created later stay included.',
+      scopeListAria: 'Project conversations',
+      scopeEmpty: 'No conversations to choose from yet.',
+      scopeHint: 'Excluded conversations do not trigger scans, pressure updates, or automatic handoff; manual injection stays available, and periodic scans and manual refresh still update the shared snapshot. Side, subagent, and rewind conversations never auto-trigger observation or automatic handoff regardless of the switch; new conversations are included by default. Scope only affects scheduling and never reads conversation content.',
+      scopeCurrentBadge: 'Current',
+      scopeOriginSide: 'Side conversation',
+      scopeOriginSubagent: 'Subagent',
+      scopeOriginRewind: 'Rewind',
+      scopeOriginIneligible: 'Not auto-observed',
+      scopeOriginIneligibleHint: 'Side, subagent, and rewind conversations never auto-trigger observation or automatic handoff; the switch only records the exclusion list.',
+      scopeToggleLabel: 'Include “{name}” in the observed scope',
+      scopeCurrentSwitchLabel: '{label} (current conversation)',
+      scopeIneligibleToggleLabel: '“{name}” ({origin}) is not auto-observed; the switch only records the exclusion list',
+      scopeShortId: 'Conversation {id}',
+      scopeExcludedTitle: 'This conversation is excluded',
+      scopeExcludedNotice: 'This conversation is excluded from the observed scope: it will not trigger scans, pressure updates, or automatic handoff; manual injection is still available and the shared snapshot keeps updating.',
+      scopeExcludedInline: 'This conversation is excluded: no scans, pressure updates, or automatic handoff; manual injection is still available.',
+      scopeReincludeCurrent: 'Include this conversation again',
+      confidenceHigh: 'High',
+      confidenceMedium: 'Medium',
+      confidenceLow: 'Low',
+      confidenceUnknown: 'Unknown',
     };
 
     // ---------------------------------------------------------------------
@@ -745,11 +936,12 @@ window.__ModuleLoader__.load({
   display: flex;
   flex: 1 1 auto;
   flex-direction: column;
-  gap: 10px;
+  gap: 12px;
   min-height: 0;
-  padding: 10px 14px 14px;
+  padding: 12px 14px 16px;
   overflow-y: auto;
   overscroll-behavior: contain;
+  scroll-padding-bottom: 160px;
 }
 .po-scroll-centered { justify-content: safe center; }
 .po-scroll:focus-visible { outline: 2px solid var(--dsw-alias-brand-primary); outline-offset: -2px; }
@@ -759,15 +951,26 @@ window.__ModuleLoader__.load({
   gap: 10px;
   min-width: 0;
   padding: 12px;
-  border: 1px solid var(--dsw-alias-border-l2);
+  border: 1px solid var(--dsw-alias-border-l1);
   border-radius: 12px;
   background: var(--dsw-alias-bg-layer-1);
 }
-.po-overview-grid { display: flex; flex-wrap: wrap; gap: 12px; }
-.po-stat { display: flex; flex: 1 1 150px; flex-direction: column; gap: 6px; min-width: 0; }
-.po-stat-head { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; }
-.po-stat-label { color: var(--dsw-alias-label-secondary); font-size: 11px; line-height: 16px; font-weight: 500; }
-.po-stat-value { color: var(--dsw-alias-label-primary); font-size: 13px; line-height: 18px; font-weight: 600; white-space: nowrap; }
+.po-stats { display: flex; flex-direction: column; gap: 10px; min-width: 0; }
+.po-stat { display: flex; flex-direction: column; gap: 5px; min-width: 0; }
+.po-stat-head { display: flex; align-items: center; gap: 6px; min-width: 0; }
+.po-stat-label {
+  display: inline-flex;
+  flex: 1 1 auto;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+  color: var(--dsw-alias-label-secondary);
+  font-size: 11px;
+  line-height: 16px;
+  font-weight: 500;
+  overflow-wrap: anywhere;
+}
+.po-stat-value { flex: none; color: var(--dsw-alias-label-primary); font-size: 14px; line-height: 20px; font-weight: 600; white-space: nowrap; }
 .po-bar {
   position: relative;
   width: 100%;
@@ -784,7 +987,6 @@ window.__ModuleLoader__.load({
   transition: width 200ms ease;
 }
 .po-bar-fill[data-level='warn'] { background: var(--dsw-alias-state-warn-primary); }
-.po-phase-row { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; min-width: 0; }
 .po-chip {
   display: inline-flex;
   align-items: center;
@@ -799,15 +1001,118 @@ window.__ModuleLoader__.load({
 }
 .po-chip[data-tone='success'] { color: color-mix(in srgb, var(--dsw-alias-state-success-primary) 62%, var(--dsw-alias-label-primary)); background: color-mix(in srgb, var(--dsw-alias-state-success-primary) 12%, transparent); }
 .po-chip[data-tone='warn'] { color: var(--dsw-alias-label-primary); background: color-mix(in srgb, var(--dsw-alias-state-warn-primary) 20%, transparent); }
+.po-chip[data-tone='brand'] {
+  color: var(--dsw-alias-label-primary);
+  background: color-mix(in srgb, var(--dsw-alias-brand-primary) 16%, transparent);
+}
+.po-chip[data-tone='muted'] {
+  border: 1px dashed var(--dsw-alias-border-l2);
+  background: transparent;
+  color: var(--dsw-alias-label-secondary);
+}
 .po-phase-chip { white-space: normal; overflow-wrap: anywhere; }
 .po-confidence-chip { font-weight: 500; }
 .po-overview-meta { display: flex; flex-wrap: wrap; gap: 4px 12px; color: var(--dsw-alias-label-secondary); font-size: 11px; line-height: 16px; }
+.po-metrics-hint { font-size: 11px; line-height: 1.5; }
 .po-warn-line { display: flex; align-items: flex-start; gap: 5px; margin: 0; color: var(--dsw-alias-label-secondary); font-size: 11px; line-height: 16px; }
 .po-warn-line svg { flex: none; margin-top: 1px; color: var(--dsw-alias-state-warn-primary); }
-.po-hint { margin: 0; color: var(--dsw-alias-label-secondary); font-size: 11px; line-height: 16px; }
-.po-section { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
-.po-section-title { margin: 2px 0 0; color: var(--dsw-alias-label-secondary); font-size: 12px; line-height: 18px; font-weight: 600; }
+.po-hint { margin: 0; color: var(--dsw-alias-label-secondary); font-size: 11px; line-height: 16px; overflow-wrap: anywhere; }
 .po-empty-note { margin: 0; color: var(--dsw-alias-label-secondary); font-size: 12px; line-height: 1.5; }
+.po-revise-hint {
+  display: flex;
+  align-items: flex-start;
+  gap: 5px;
+  margin: -2px 0 0;
+  color: var(--dsw-alias-label-secondary);
+  font-size: 11px;
+  line-height: 16px;
+}
+.po-revise-hint svg { flex: none; margin-top: 2px; color: var(--dsw-alias-label-secondary); }
+.po-section { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
+.po-section-head { display: flex; align-items: center; gap: 6px; min-width: 0; }
+.po-section-title {
+  display: flex;
+  flex: 1 1 auto;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 5px 6px;
+  min-width: 0;
+  margin: 0;
+  color: var(--dsw-alias-label-primary);
+  font-size: 13px;
+  line-height: 20px;
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+.po-section-title-text { min-width: 0; overflow-wrap: anywhere; }
+.po-section-icon { flex: none; color: var(--dsw-alias-label-secondary); }
+.po-section[data-tier='sub'] .po-section-title { color: var(--dsw-alias-label-secondary); font-size: 12px; line-height: 18px; font-weight: 600; }
+.po-section[data-tier='sub'] { gap: 5px; }
+.po-edited-mark { display: inline-flex; flex: none; align-items: center; }
+.po-edited-dot {
+  display: inline-block;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--dsw-alias-brand-primary);
+}
+.po-revise-btn {
+  display: none;
+  flex: none;
+  align-items: center;
+  gap: 3px;
+  min-height: 24px;
+  padding: 1px 6px;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--dsw-alias-label-secondary);
+  font: inherit;
+  font-size: 11px;
+  line-height: 16px;
+  cursor: pointer;
+  transition: background-color 120ms ease, color 120ms ease, border-color 120ms ease;
+}
+[data-po-selecting='true'] .po-revise-btn { display: inline-flex; }
+.po-revise-btn[data-pick='true'] {
+  border-color: color-mix(in srgb, var(--dsw-alias-brand-primary) 28%, transparent);
+  background: color-mix(in srgb, var(--dsw-alias-brand-primary) 6%, transparent);
+  color: var(--dsw-alias-label-primary);
+}
+.po-pick-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 8px;
+  min-width: 0;
+  padding: 7px 10px;
+  border: 1px solid color-mix(in srgb, var(--dsw-alias-brand-primary) 32%, var(--dsw-alias-border-l2));
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--dsw-alias-brand-primary) 7%, var(--dsw-alias-bg-layer-1));
+}
+.po-pick-bar-icon { flex: none; color: var(--dsw-alias-label-secondary); }
+.po-pick-bar-text { flex: 1 1 160px; min-width: 0; color: var(--dsw-alias-label-primary); font-size: 12px; line-height: 18px; overflow-wrap: anywhere; }
+.po-pick-bar .po-link-btn { flex: none; }
+.po-revise-btn:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--dsw-alias-label-primary) 8%, transparent);
+  color: var(--dsw-alias-label-primary);
+}
+.po-revise-btn[data-active='true'] {
+  border-color: color-mix(in srgb, var(--dsw-alias-brand-primary) 42%, var(--dsw-alias-border-l2));
+  background: color-mix(in srgb, var(--dsw-alias-brand-primary) 12%, transparent);
+  color: var(--dsw-alias-label-primary);
+}
+.po-revise-btn[data-emphasis='true'] {
+  border-color: color-mix(in srgb, var(--dsw-alias-brand-primary) 30%, transparent);
+  background: color-mix(in srgb, var(--dsw-alias-brand-primary) 7%, transparent);
+  color: var(--dsw-alias-label-primary);
+}
+.po-revise-btn[data-subtle='true'] { opacity: 0.82; }
+.po-revise-btn[data-subtle='true']:hover:not(:disabled),
+.po-revise-btn[data-subtle='true']:focus-visible { opacity: 1; }
+.po-revise-btn:focus-visible { outline: 2px solid var(--dsw-alias-brand-primary); outline-offset: 1px; }
+.po-revise-btn:disabled { opacity: 0.5; cursor: default; }
+.po-revise-icon { flex: none; }
 .po-md {
   display: flex;
   flex-direction: column;
@@ -846,52 +1151,76 @@ window.__ModuleLoader__.load({
   font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
   font-size: 0.92em;
 }
-.po-milestones, .po-changes, .po-risks, .po-next-steps, .po-key-files { margin: 0; padding: 0; list-style: none; display: flex; flex-direction: column; gap: 5px; }
-.po-milestone {
+.po-made-list, .po-next-list, .po-watch-list, .po-advice-list, .po-key-list {
   display: flex;
   flex-direction: column;
-  align-items: stretch;
-  gap: 5px;
-  min-width: 0;
-  padding: 6px 8px;
-  border: 1px solid var(--dsw-alias-border-l1);
-  border-radius: 8px;
-  background: var(--dsw-alias-bg-layer-1);
+  gap: 6px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
 }
-.po-milestone-row { display: flex; align-items: center; gap: 8px; min-width: 0; }
-.po-milestone-dot { width: 7px; height: 7px; border-radius: 50%; flex: none; background: var(--dsw-alias-state-idle-primary); }
-.po-milestone[data-status='done'] .po-milestone-dot { background: var(--dsw-alias-state-success-primary); }
-.po-milestone[data-status='active'] .po-milestone-dot { background: var(--dsw-alias-brand-primary); }
-.po-milestone-title { flex: 1 1 auto; min-width: 0; overflow-wrap: anywhere; }
-.po-milestone-status { flex: none; color: var(--dsw-alias-label-secondary); font-size: 11px; line-height: 16px; }
-.po-next-step {
+.po-made-item {
   display: flex;
-  align-items: flex-start;
-  gap: 8px;
+  flex-direction: column;
+  gap: 4px;
   min-width: 0;
-  padding: 8px 10px;
-  border: 1px solid var(--dsw-alias-border-l1);
-  border-radius: 10px;
-  background: var(--dsw-alias-bg-layer-1);
+  padding: 2px 0;
 }
-.po-next-step-index {
+.po-made-row { display: flex; align-items: flex-start; gap: 8px; min-width: 0; }
+.po-made-dot { width: 7px; height: 7px; flex: none; margin-top: 6px; border-radius: 50%; background: var(--dsw-alias-state-idle-primary); }
+.po-made-item[data-status='done'] .po-made-dot { background: var(--dsw-alias-state-success-primary); }
+.po-made-item[data-status='active'] .po-made-dot { background: var(--dsw-alias-brand-primary); }
+.po-made-title { flex: 1 1 auto; min-width: 0; color: var(--dsw-alias-label-primary); overflow-wrap: anywhere; }
+.po-made-status { flex: none; }
+.po-next-item {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+  padding: 9px 10px;
+  border: 1px solid color-mix(in srgb, var(--dsw-alias-brand-primary) 26%, var(--dsw-alias-border-l1));
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--dsw-alias-brand-primary) 5%, var(--dsw-alias-bg-layer-1));
+}
+.po-next-row { display: flex; align-items: flex-start; gap: 8px; min-width: 0; }
+.po-next-num {
   display: inline-flex;
   flex: none;
   align-items: center;
   justify-content: center;
-  width: 18px;
-  height: 18px;
+  width: 20px;
+  height: 20px;
   margin-top: 1px;
   border-radius: 50%;
-  background: color-mix(in srgb, var(--dsw-alias-label-secondary) 14%, transparent);
-  color: var(--dsw-alias-label-secondary);
+  background: color-mix(in srgb, var(--dsw-alias-brand-primary) 16%, transparent);
+  color: var(--dsw-alias-label-primary);
   font-size: 11px;
   font-weight: 600;
   line-height: 1;
 }
-.po-next-step-body { display: flex; flex: 1 1 auto; flex-direction: column; gap: 2px; min-width: 0; }
-.po-next-step-title { color: var(--dsw-alias-label-primary); font-weight: 500; overflow-wrap: anywhere; }
-.po-next-step-reason { margin: 0; color: var(--dsw-alias-label-secondary); font-size: 12px; line-height: 1.5; overflow-wrap: anywhere; }
+.po-next-body { display: flex; flex: 1 1 auto; flex-direction: column; gap: 3px; min-width: 0; }
+.po-next-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 6px; min-width: 0; }
+.po-next-title { flex: 1 1 auto; min-width: 0; color: var(--dsw-alias-label-primary); font-size: 13px; line-height: 20px; font-weight: 600; overflow-wrap: anywhere; }
+.po-next-reason { margin: 0; color: var(--dsw-alias-label-secondary); font-size: 12px; line-height: 1.5; overflow-wrap: anywhere; }
+.po-watch-item { display: flex; flex-direction: column; gap: 4px; min-width: 0; padding: 2px 0; }
+.po-watch-row { display: flex; align-items: flex-start; gap: 6px; min-width: 0; font-size: 12px; line-height: 1.55; overflow-wrap: anywhere; }
+.po-watch-row > svg { flex: none; margin-top: 3px; color: var(--dsw-alias-state-warn-primary); }
+.po-watch-text { flex: 1 1 auto; min-width: 0; }
+.po-advice-item, .po-key-item {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+  padding: 8px 10px;
+  border: 1px solid var(--dsw-alias-border-l1);
+  border-radius: 8px;
+  background: var(--dsw-alias-bg-layer-1);
+}
+.po-advice-head, .po-key-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 6px; min-width: 0; }
+.po-advice-title { flex: 1 1 auto; min-width: 0; color: var(--dsw-alias-label-primary); font-weight: 600; overflow-wrap: anywhere; }
+.po-advice-detail { margin: 0; color: var(--dsw-alias-label-secondary); font-size: 12px; line-height: 1.55; overflow-wrap: anywhere; white-space: pre-wrap; }
+.po-key-file-path { align-self: flex-start; max-width: 100%; }
+.po-key-file-why { margin: 0; color: var(--dsw-alias-label-secondary); font-size: 12px; line-height: 1.5; overflow-wrap: anywhere; }
 .po-item-paths { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 6px; min-width: 0; }
 .po-item-label { flex: none; color: var(--dsw-alias-label-secondary); font-size: 11px; line-height: 16px; }
 .po-path-chips { display: inline-flex; flex-wrap: wrap; gap: 4px; min-width: 0; }
@@ -908,21 +1237,8 @@ window.__ModuleLoader__.load({
   line-height: 16px;
   overflow-wrap: anywhere;
 }
-.po-key-file {
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-  min-width: 0;
-  padding: 8px 10px;
-  border: 1px solid var(--dsw-alias-border-l1);
-  border-radius: 8px;
-  background: var(--dsw-alias-bg-layer-1);
-}
-.po-key-file-path { align-self: flex-start; max-width: 100%; }
-.po-key-file-why { margin: 0; color: var(--dsw-alias-label-secondary); font-size: 12px; line-height: 1.5; overflow-wrap: anywhere; }
-.po-risk { display: flex; align-items: flex-start; gap: 6px; min-width: 0; font-size: 12px; line-height: 1.5; overflow-wrap: anywhere; }
-.po-risk svg { flex: none; margin-top: 2px; color: var(--dsw-alias-state-warn-primary); }
-.po-change-summary { margin: 0; color: var(--dsw-alias-label-secondary); font-size: 12px; line-height: 1.5; overflow-wrap: anywhere; }
+.po-change-summary { margin: 0; color: var(--dsw-alias-label-primary); font-size: 12px; line-height: 1.55; overflow-wrap: anywhere; }
+.po-changes { display: flex; flex-direction: column; gap: 5px; margin: 0; padding: 0; list-style: none; }
 .po-change {
   display: flex;
   align-items: center;
@@ -998,13 +1314,14 @@ window.__ModuleLoader__.load({
 .po-alert-title { color: var(--dsw-alias-label-primary); font-size: 12px; font-weight: 600; }
 .po-alert-text { color: var(--dsw-alias-label-secondary); overflow-wrap: anywhere; }
 .po-alert-hint { color: var(--dsw-alias-label-secondary); }
+.po-alert:focus { outline: none; }
 .po-state-card {
   display: flex;
   flex-direction: column;
   align-items: flex-start;
   gap: 8px;
   padding: 18px 16px;
-  border: 1px solid var(--dsw-alias-border-l2);
+  border: 1px solid var(--dsw-alias-border-l1);
   border-radius: 12px;
   background: var(--dsw-alias-bg-layer-1);
 }
@@ -1053,6 +1370,7 @@ window.__ModuleLoader__.load({
 .po-btn svg { flex: none; }
 .po-btn:focus-visible { outline: 2px solid var(--dsw-alias-brand-primary); outline-offset: 2px; }
 .po-btn:disabled { cursor: default; opacity: 0.5; }
+.po-btn-sm { min-height: 28px; padding: 3px 10px; font-size: 12px; line-height: 18px; }
 .po-btn-primary {
   border-color: var(--dsw-alias-brand-primary);
   background: var(--dsw-alias-brand-primary);
@@ -1113,6 +1431,7 @@ window.__ModuleLoader__.load({
 }
 .po-link-btn:focus-visible { outline: 2px solid var(--dsw-alias-brand-primary); outline-offset: 2px; }
 .po-link-btn:disabled { color: var(--dsw-alias-label-secondary); cursor: default; opacity: 0.6; text-decoration: none; }
+.po-link-btn[aria-disabled='true'] { color: var(--dsw-alias-label-secondary); cursor: default; opacity: 0.6; text-decoration: none; }
 .po-sr-only {
   position: absolute;
   width: 1px;
@@ -1140,6 +1459,174 @@ window.__ModuleLoader__.load({
 .po-title-status[data-status='scanning'],
 .po-title-status[data-status='analyzing'] { background: var(--dsw-alias-state-warn-primary); }
 .po-title-status[data-status='error'] { background: var(--dsw-alias-state-error-primary); }
+.po-composer {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+  margin-top: 2px;
+  padding: 9px 10px;
+  border: 1px solid color-mix(in srgb, var(--dsw-alias-brand-primary) 34%, var(--dsw-alias-border-l2));
+  border-radius: 10px;
+  background: var(--dsw-alias-bg-layer-1);
+}
+.po-composer:focus { outline: none; }
+.po-composer-head { display: flex; align-items: flex-start; gap: 5px; min-width: 0; }
+.po-composer-icon { flex: none; margin-top: 3px; color: var(--dsw-alias-label-secondary); }
+.po-composer-title { flex: 1 1 auto; min-width: 0; margin: 0; color: var(--dsw-alias-label-primary); font-size: 12px; line-height: 18px; font-weight: 600; overflow-wrap: anywhere; }
+.po-composer-label-row { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; min-width: 0; }
+.po-composer-label { color: var(--dsw-alias-label-primary); font-size: 12px; line-height: 18px; font-weight: 500; overflow-wrap: anywhere; }
+.po-composer-count { flex: none; color: var(--dsw-alias-label-secondary); font-size: 11px; line-height: 16px; }
+.po-composer-input { min-height: 68px; }
+.po-composer-hint { font-size: 11px; line-height: 1.5; }
+.po-composer-alerts { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
+.po-composer-alerts:focus { outline: none; }
+.po-composer-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.po-composer-actions .po-btn { flex: 0 1 auto; }
+.po-disclosure {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  border: 1px solid var(--dsw-alias-border-l1);
+  border-radius: 12px;
+  background: var(--dsw-alias-bg-layer-1);
+}
+.po-disclosure-head {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  width: 100%;
+  min-height: 38px;
+  padding: 8px 10px;
+  border: none;
+  border-radius: 12px;
+  background: transparent;
+  color: var(--dsw-alias-label-primary);
+  font: inherit;
+  font-size: 13px;
+  line-height: 20px;
+  font-weight: 600;
+  text-align: left;
+  cursor: pointer;
+}
+.po-disclosure-head:hover:not(:disabled) { background: color-mix(in srgb, var(--dsw-alias-label-primary) 5%, transparent); }
+.po-disclosure-head:focus-visible { outline: 2px solid var(--dsw-alias-brand-primary); outline-offset: -2px; }
+.po-disclosure-head:disabled { cursor: default; opacity: 0.65; }
+.po-disclosure-icon { display: inline-flex; flex: none; color: var(--dsw-alias-label-secondary); }
+.po-disclosure-title { flex: 0 1 auto; min-width: 0; overflow-wrap: anywhere; }
+.po-disclosure-meta { flex: 1 1 auto; min-width: 0; color: var(--dsw-alias-label-secondary); font-size: 11px; line-height: 16px; font-weight: 400; text-align: right; overflow-wrap: anywhere; }
+.po-disclosure-chevron { display: inline-flex; flex: none; margin-left: auto; color: var(--dsw-alias-label-secondary); transition: transform 140ms ease; }
+.po-disclosure-meta + .po-disclosure-chevron { margin-left: 0; }
+.po-disclosure[data-open='true'] .po-disclosure-chevron { transform: rotate(90deg); }
+.po-disclosure-body { display: flex; flex-direction: column; gap: 12px; min-width: 0; padding: 2px 10px 12px; }
+.po-edited-note {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+  padding: 7px 9px;
+  border: 1px solid color-mix(in srgb, var(--dsw-alias-brand-primary) 26%, var(--dsw-alias-border-l1));
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--dsw-alias-brand-primary) 4%, var(--dsw-alias-bg-layer-1));
+}
+.po-edited-row { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; min-width: 0; }
+.po-edited-meta { color: var(--dsw-alias-label-secondary); font-size: 11px; line-height: 16px; }
+.po-edited-reset { flex: 0 1 auto; margin-left: auto; }
+.po-edited-reset[data-confirm='true'] {
+  border-color: var(--dsw-alias-state-error-primary);
+  background: color-mix(in srgb, var(--dsw-alias-state-error-primary) 10%, var(--dsw-alias-bg-layer-1));
+}
+.po-edited-alert:focus { outline: none; }
+.po-scope-summary { margin: 0; color: var(--dsw-alias-label-secondary); font-size: 12px; line-height: 18px; }
+.po-scope-actions { display: flex; flex-wrap: wrap; gap: 6px; }
+.po-scope-action { flex: 0 1 auto; min-height: 28px; padding: 3px 10px; font-size: 12px; line-height: 18px; }
+.po-scope-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  max-height: 220px;
+  margin: 0;
+  padding: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  list-style: none;
+}
+.po-scope-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  padding: 6px 8px;
+  border: 1px solid var(--dsw-alias-border-l1);
+  border-radius: 8px;
+  background: var(--dsw-alias-bg-layer-1);
+}
+.po-scope-row[data-current='true'] { border-color: color-mix(in srgb, var(--dsw-alias-brand-primary) 45%, var(--dsw-alias-border-l2)); }
+.po-scope-row[data-ineligible='true'] { border-style: dashed; }
+.po-scope-main { display: flex; flex: 1 1 auto; flex-direction: column; gap: 2px; min-width: 0; }
+.po-scope-name { color: var(--dsw-alias-label-primary); font-size: 12px; line-height: 16px; font-weight: 500; overflow-wrap: anywhere; }
+.po-scope-row[data-included='false'] .po-scope-name { color: var(--dsw-alias-label-secondary); }
+.po-scope-meta { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; min-width: 0; }
+.po-scope-switch { align-self: center; }
+.po-scope-notice { flex-wrap: wrap; }
+.po-scope-notice .po-alert-body { flex: 1 1 160px; }
+.po-scope-notice .po-link-btn { align-self: center; white-space: nowrap; }
+.po-scope-notice-wrap { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
+.po-scope-notice-error { align-items: flex-start; }
+.po-scope-notice-error .po-alert-text { overflow-wrap: anywhere; }
+.po-scope-inline-notice {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 6px;
+  min-width: 0;
+  padding: 6px 8px;
+  border: 1px solid color-mix(in srgb, var(--dsw-alias-state-warn-primary) 40%, var(--dsw-alias-border-l2));
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--dsw-alias-state-warn-primary) 10%, var(--dsw-alias-bg-layer-1));
+  color: var(--dsw-alias-label-secondary);
+  font-size: 11px;
+  line-height: 16px;
+}
+.po-scope-inline-notice svg { flex: none; color: var(--dsw-alias-state-warn-primary); }
+.po-scope-inline-text { flex: 1 1 160px; min-width: 0; overflow-wrap: anywhere; }
+.po-status-note {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin: 0;
+  padding: 6px 8px;
+  border: 1px solid color-mix(in srgb, var(--dsw-alias-state-success-primary) 38%, var(--dsw-alias-border-l2));
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--dsw-alias-state-success-primary) 9%, var(--dsw-alias-bg-layer-1));
+  color: var(--dsw-alias-label-primary);
+  font-size: 12px;
+  line-height: 1.5;
+}
+.po-status-note-dot {
+  flex: none;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--dsw-alias-state-success-primary);
+}
+.po-input, .po-textarea {
+  width: 100%;
+  min-width: 0;
+  padding: 5px 8px;
+  border: 1px solid var(--dsw-alias-border-l2);
+  border-radius: 8px;
+  background: var(--dsw-alias-bg-base);
+  color: var(--dsw-alias-label-primary);
+  font: inherit;
+  font-size: 12px;
+  line-height: 18px;
+}
+.po-textarea { min-height: 64px; resize: vertical; white-space: pre-wrap; overflow-wrap: anywhere; }
+.po-input::placeholder, .po-textarea::placeholder { color: var(--dsw-alias-label-secondary); opacity: 0.75; }
+.po-input:focus, .po-textarea:focus { border-color: var(--dsw-alias-brand-primary); }
+.po-input:focus-visible, .po-textarea:focus-visible { outline: 2px solid var(--dsw-alias-brand-primary); outline-offset: 1px; }
+.po-input:disabled, .po-textarea:disabled { opacity: 0.55; cursor: default; }
 .po-modal-root {
   position: fixed;
   inset: 0;
@@ -1190,9 +1677,13 @@ window.__ModuleLoader__.load({
   .po-modal { padding: 18px 16px 16px; }
   .po-scroll { padding: 10px 10px 12px; }
   .po-header, .po-footer { padding-left: 10px; padding-right: 10px; }
+  .po-scope-row { padding: 6px; }
+  .po-scope-inline-notice { padding: 6px; }
+  .po-disclosure-body { padding: 2px 8px 10px; }
+  .po-composer { padding: 8px; }
 }
 @media (prefers-reduced-motion: reduce) {
-  .po-bar-fill, .po-btn, .po-switch, .po-switch-thumb { transition: none; }
+  .po-bar-fill, .po-btn, .po-switch, .po-switch-thumb, .po-revise-btn, .po-disclosure-chevron { transition: none; }
   .po-spinner, .po-status-dot, .po-title-status { animation: none; }
 }
 `;
@@ -1299,6 +1790,117 @@ window.__ModuleLoader__.load({
       h('path', { d: 'M8 3v10M3 8h10', stroke: 'currentColor', strokeWidth: 1.4, strokeLinecap: 'round' }));
     }
 
+    function EditGlyph({ size = 14, className }) {
+      return h('svg', {
+        width: size,
+        height: size,
+        viewBox: '0 0 16 16',
+        fill: 'none',
+        'aria-hidden': 'true',
+        focusable: 'false',
+        className,
+      },
+      h('path', {
+        d: 'M3.2 12.8h2.2l6.4-6.4-2.2-2.2-6.4 6.4v2.2zM11.1 2.9l1.9 1.9',
+        stroke: 'currentColor',
+        strokeWidth: 1.4,
+        strokeLinecap: 'round',
+        strokeLinejoin: 'round',
+      }));
+    }
+
+    function CheckGlyph({ size = 14, className }) {
+      return h('svg', {
+        width: size,
+        height: size,
+        viewBox: '0 0 16 16',
+        fill: 'none',
+        'aria-hidden': 'true',
+        focusable: 'false',
+        className,
+      },
+      h('path', {
+        d: 'm3.2 8.4 3 3L12.8 4.8',
+        stroke: 'currentColor',
+        strokeWidth: 1.5,
+        strokeLinecap: 'round',
+        strokeLinejoin: 'round',
+      }));
+    }
+
+    function NextGlyph({ size = 14, className }) {
+      return h('svg', {
+        width: size,
+        height: size,
+        viewBox: '0 0 16 16',
+        fill: 'none',
+        'aria-hidden': 'true',
+        focusable: 'false',
+        className,
+      },
+      h('path', {
+        d: 'M3 8h9.4M9 4.6 12.4 8 9 11.4',
+        stroke: 'currentColor',
+        strokeWidth: 1.4,
+        strokeLinecap: 'round',
+        strokeLinejoin: 'round',
+      }));
+    }
+
+    function AdviceGlyph({ size = 14, className }) {
+      return h('svg', {
+        width: size,
+        height: size,
+        viewBox: '0 0 16 16',
+        fill: 'none',
+        'aria-hidden': 'true',
+        focusable: 'false',
+        className,
+      },
+      h('path', {
+        d: 'M8 2.4a3.8 3.8 0 0 0-2.3 6.8c.4.3.6.7.7 1.2h3.2c.1-.5.3-.9.7-1.2A3.8 3.8 0 0 0 8 2.4Z',
+        stroke: 'currentColor',
+        strokeWidth: 1.2,
+        strokeLinejoin: 'round',
+      }),
+      h('path', { d: 'M6.4 12.1h3.2M7.1 13.9h1.8', stroke: 'currentColor', strokeWidth: 1.2, strokeLinecap: 'round' }));
+    }
+
+    function SlidersGlyph({ size = 14, className }) {
+      return h('svg', {
+        width: size,
+        height: size,
+        viewBox: '0 0 16 16',
+        fill: 'none',
+        'aria-hidden': 'true',
+        focusable: 'false',
+        className,
+      },
+      h('path', { d: 'M2.2 4.2h11.6M2.2 8h11.6M2.2 11.8h11.6', stroke: 'currentColor', strokeWidth: 1.2, strokeLinecap: 'round' }),
+      h('circle', { cx: 5.4, cy: 4.2, r: 1.5, fill: 'currentColor' }),
+      h('circle', { cx: 10.4, cy: 8, r: 1.5, fill: 'currentColor' }),
+      h('circle', { cx: 6.6, cy: 11.8, r: 1.5, fill: 'currentColor' }));
+    }
+
+    function ChevronGlyph({ size = 12, className }) {
+      return h('svg', {
+        width: size,
+        height: size,
+        viewBox: '0 0 16 16',
+        fill: 'none',
+        'aria-hidden': 'true',
+        focusable: 'false',
+        className,
+      },
+      h('path', {
+        d: 'm6 3.6 4.4 4.4L6 12.4',
+        stroke: 'currentColor',
+        strokeWidth: 1.5,
+        strokeLinecap: 'round',
+        strokeLinejoin: 'round',
+      }));
+    }
+
     // ---------------------------------------------------------------------
     // 5. Tiny observable store, API helpers, error formatting
     // ---------------------------------------------------------------------
@@ -1360,7 +1962,14 @@ window.__ModuleLoader__.load({
     function formatErrorCopy(t, error) {
       const failure = toPoError(error);
       const mapped = ERROR_CODE_KEYS[failure.code];
-      if (mapped !== undefined) return t(mapped);
+      if (mapped !== undefined) {
+        const prefix = t(mapped);
+        if (ERROR_DETAIL_KEYS[failure.code] === true) {
+          const detail = failure.message && failure.message !== failure.code ? failure.message.trim() : '';
+          if (detail !== '') return `${prefix} ${t('errorDetail', { detail })}`;
+        }
+        return prefix;
+      }
       if (failure.code.startsWith('http-')) {
         return t('errorHttp', { status: failure.status !== null ? String(failure.status) : failure.code.slice(5) });
       }
@@ -1466,6 +2075,73 @@ window.__ModuleLoader__.load({
         return Promise.reject(new PoRequestError('bad-request', 'sessionId is required', null));
       }
       return postStateRoute(ROUTE_INJECT, { sessionId: params.sessionId }, params.signal);
+    }
+
+    function snapshotTargetBody(params) {
+      const source = params || {};
+      const body = {};
+      if (typeof source.sessionId === 'string' && source.sessionId !== '') body.sessionId = source.sessionId;
+      if (typeof source.workspaceId === 'string' && source.workspaceId !== '') body.workspaceId = source.workspaceId;
+      return body;
+    }
+
+    /**
+     * Fix one selected spot with plain words from the user. The Host sends only
+     * the selected spot's current value, the instruction and (for path-bearing
+     * targets) a bounded path index to the model; it never re-reads workspace
+     * files or observer memory.
+     */
+    function reviseSnapshotRequest(params) {
+      const source = params || {};
+      const body = snapshotTargetBody(source);
+      if (body.sessionId === undefined && body.workspaceId === undefined) {
+        return Promise.reject(new PoRequestError('bad-request', 'sessionId or workspaceId is required', null));
+      }
+      const target = isRecord(source.target) ? source.target : null;
+      if (target === null || typeof target.field !== 'string' || EDITABLE_SNAPSHOT_FIELDS.indexOf(target.field) === -1) {
+        return Promise.reject(new PoRequestError('bad-request', 'target.field must be an editable snapshot field', null));
+      }
+      const cleanTarget = { field: target.field };
+      if (target.index !== undefined && target.index !== null) {
+        if (!Number.isInteger(target.index) || target.index < 0) {
+          return Promise.reject(new PoRequestError('bad-request', 'target.index must be a non-negative integer', null));
+        }
+        cleanTarget.index = target.index;
+      }
+      const instruction = typeof source.instruction === 'string' ? source.instruction.trim() : '';
+      if (instruction === '') {
+        return Promise.reject(new PoRequestError('bad-request', 'instruction is required', null));
+      }
+      if (instruction.length > REVISION_INSTRUCTION_MAX) {
+        return Promise.reject(new PoRequestError('bad-request', 'instruction is too long', null));
+      }
+      return postStateRoute(ROUTE_REVISE, { ...body, target: cleanTarget, instruction }, source.signal);
+    }
+
+    function resetSnapshotRequest(params) {
+      const source = params || {};
+      const body = snapshotTargetBody(source);
+      if (body.sessionId === undefined && body.workspaceId === undefined) {
+        return Promise.reject(new PoRequestError('bad-request', 'sessionId or workspaceId is required', null));
+      }
+      return postStateRoute(ROUTE_SNAPSHOT, { ...body, reset: true }, source.signal);
+    }
+
+    function updateScopeRequest(params) {
+      const source = params || {};
+      const body = snapshotTargetBody(source);
+      if (body.sessionId === undefined && body.workspaceId === undefined) {
+        return Promise.reject(new PoRequestError('bad-request', 'sessionId or workspaceId is required', null));
+      }
+      const excluded = [];
+      if (Array.isArray(source.excludedSessionIds)) {
+        for (const raw of source.excludedSessionIds) {
+          if (typeof raw !== 'string') continue;
+          const id = raw.trim();
+          if (id !== '' && excluded.indexOf(id) === -1) excluded.push(id);
+        }
+      }
+      return postStateRoute(ROUTE_SCOPE, { ...body, excludedSessionIds: excluded }, source.signal);
     }
 
     function uiWorkspaceService(ctx) {
@@ -1647,6 +2323,132 @@ window.__ModuleLoader__.load({
     }
 
     // ---------------------------------------------------------------------
+    // 6b. Inline-revision and observed-conversation scope helpers
+    // ---------------------------------------------------------------------
+
+    function formatShortSessionId(sessionId) {
+      if (typeof sessionId !== 'string') return '';
+      if (sessionId.length <= 14) return sessionId;
+      return `${sessionId.slice(0, 6)}…${sessionId.slice(-4)}`;
+    }
+
+    function scopeConversationName(t, sessionId, title) {
+      const resolved = nonEmptyString(title);
+      if (resolved !== '') return resolved;
+      return t('scopeShortId', { id: formatShortSessionId(sessionId) });
+    }
+
+    /** Visible location label for an editable field (never the wire key). */
+    function snapshotFieldLabel(t, key) {
+      if (typeof key !== 'string' || !Object.hasOwn(SNAPSHOT_FIELD_LABEL_KEYS, key)) return '';
+      return t(SNAPSHOT_FIELD_LABEL_KEYS[key]);
+    }
+
+    function revisionListItems(observer, field) {
+      if (!isRecord(observer) || SNAPSHOT_LIST_FIELDS.indexOf(field) === -1) return [];
+      return Array.isArray(observer[field]) ? observer[field] : [];
+    }
+
+    function revisionTargetIsValid(observer, field, index) {
+      if (typeof field !== 'string' || REVISION_UI_TARGET_FIELDS.indexOf(field) === -1) return false;
+      if (index === null || index === undefined) return true;
+      if (SNAPSHOT_LIST_FIELDS.indexOf(field) === -1) return false;
+      return Number.isInteger(index) && index >= 0 && index < revisionListItems(observer, field).length;
+    }
+
+    function revisionTargetOf(field, index) {
+      const target = { field };
+      if (Number.isInteger(index) && index >= 0) target.index = index;
+      return target;
+    }
+
+    /**
+     * Readable location used in the composer title, the success notice and
+     * accessible names, e.g. `接下来会看到什么 · 第 2 项` / `What you'll see next · Item 2`.
+     */
+    function formatRevisionLocation(t, field, index) {
+      const label = snapshotFieldLabel(t, field);
+      if (Number.isInteger(index) && index >= 0) {
+        return `${label} · ${t('revisionItemSuffix', { index: index + 1 })}`;
+      }
+      return label;
+    }
+
+    function formatRevisionError(t, error) {
+      if (!isRecord(error) || typeof error.key !== 'string' || error.key === '') return '';
+      const params = {};
+      if (typeof error.max === 'number') params.max = error.max;
+      return t(error.key, params);
+    }
+
+    /**
+     * Normalize `observer.scope` defensively: the section is hidden when the
+     * Host does not send it, and only presentation fields are kept here.
+     */
+    function normalizeScopeView(observer) {
+      const scope = isRecord(observer) && isRecord(observer.scope) ? observer.scope : null;
+      const conversations = [];
+      const excluded = [];
+      if (scope !== null) {
+        if (Array.isArray(scope.conversations)) {
+          for (const raw of scope.conversations) {
+            if (!isRecord(raw)) continue;
+            const sessionId = nonEmptyString(raw.sessionId);
+            if (sessionId === '' || conversations.some((item) => item.sessionId === sessionId)) continue;
+            conversations.push({
+              sessionId,
+              origin: typeof raw.origin === 'string' ? raw.origin : null,
+            });
+          }
+        }
+        if (Array.isArray(scope.excludedSessionIds)) {
+          for (const raw of scope.excludedSessionIds) {
+            if (typeof raw !== 'string') continue;
+            const id = raw.trim();
+            if (id !== '' && excluded.indexOf(id) === -1) excluded.push(id);
+          }
+        }
+      }
+      return { scope, conversations, excluded };
+    }
+
+    /**
+     * Normalize `observer.modelAdvice` defensively: missing/older StateViews
+     * yield `[]`. Entries without a title are skipped while the Host array index
+     * is preserved for item revision targets.
+     */
+    function normalizeModelAdvice(value) {
+      const items = [];
+      if (!Array.isArray(value)) return items;
+      for (let rawIndex = 0; rawIndex < value.length; rawIndex += 1) {
+        const raw = value[rawIndex];
+        if (!isRecord(raw)) continue;
+        const title = nonEmptyString(raw.title);
+        if (title === '') continue;
+        items.push({
+          title,
+          detail: nonEmptyString(raw.detail),
+          files: normalizePathList(raw.files),
+          sourceIndex: rawIndex,
+        });
+      }
+      return items;
+    }
+
+    /**
+     * Which UI surface owns an action failure: the inline composer, the
+     * manual-edit indicator's reset error, the scope section's inline alert, the
+     * top excluded notice, or the shared top-of-panel banner.
+     */
+    function actionErrorContextFor(kind) {
+      if (kind === 'revise') return 'revision';
+      if (kind === 'reset-snapshot') return 'snapshot-reset';
+      if (kind === 'scope') return 'scope';
+      if (kind === 'scope-notice') return 'scope-notice';
+      return 'other';
+    }
+
+    // ---------------------------------------------------------------------
     // 7. Shared sections and the ObserverPanel
     // ---------------------------------------------------------------------
 
@@ -1661,12 +2463,237 @@ window.__ModuleLoader__.load({
         h('span', { className: 'po-status-label' }, statusLabel(t, normalized)));
     }
 
-    function Section({ title, children, ariaLabel }) {
+    /** Subtle "changed by you" dot shown next to an overridden stat/section title. */
+    function EditedMark({ t, show }) {
+      if (show !== true) return null;
+      return h('span', { className: 'po-edited-mark', title: t('snapshotEditedBadge') },
+        h('span', { className: 'po-edited-dot', 'aria-hidden': 'true' }),
+        h('span', { className: 'po-sr-only' }, t('snapshotEditedBadge')));
+    }
+
+    function Section({ t, title, icon, edited, action, tier, ariaLabel, children }) {
       const props = { className: 'po-section' };
+      if (tier === 'sub') props['data-tier'] = 'sub';
       if (typeof ariaLabel === 'string' && ariaLabel !== '') props['aria-label'] = ariaLabel;
       return h('section', props,
-        h('h3', { className: 'po-section-title' }, title),
+        h('div', { className: 'po-section-head' },
+          h('h3', { className: 'po-section-title' },
+            icon === undefined || icon === null ? null : icon,
+            h('span', { className: 'po-section-title-text' }, title),
+            h(EditedMark, { t, show: edited === true })),
+          action === undefined || action === null ? null : action),
         children);
+    }
+
+    /**
+     * Small "改这里 / Fix this" pencil action. Section-level targets omit the
+     * index; item-level targets carry the effective Host array index. The
+     * accessible name names the location; aria-expanded/controls mark the spot
+     * whose composer is currently open.
+     */
+    function revisionAction(t, revision, field, index, options) {
+      if (revision === null || revision === undefined || typeof revision.onOpen !== 'function') return null;
+      // Inferred metrics and pressure are read-only in the panel.
+      if (REVISION_UI_TARGET_FIELDS.indexOf(field) === -1) return null;
+      const wantIndex = Number.isInteger(index) && index >= 0 ? index : null;
+      const activeIndex = revision.active !== null && revision.active !== undefined
+        ? (revision.active.index === undefined ? null : revision.active.index)
+        : null;
+      const active = revision.active !== null && revision.active !== undefined
+        && revision.active.field === field
+        && activeIndex === wantIndex;
+      const label = snapshotFieldLabel(t, field);
+      const aria = wantIndex !== null
+        ? t('revisionEditItemAria', { field: label, index: wantIndex + 1 })
+        : t('revisionEditSectionAria', { field: label });
+      const props = {
+        type: 'button',
+        className: 'po-revise-btn',
+        'aria-label': aria,
+        'aria-expanded': active ? 'true' : 'false',
+        title: aria,
+        'data-pick': 'true',
+        disabled: revision.busy === true,
+        onClick: (event) => { revision.onOpen(field, wantIndex, event); },
+      };
+      if (active) {
+        props['data-active'] = 'true';
+        props['aria-controls'] = revision.composerId;
+      }
+      if (options && options.emphasis === true) {
+        props['data-emphasis'] = 'true';
+      } else if (wantIndex === null && (field === 'keyFiles' || field === 'handoff' || field === 'changeSummary')) {
+        // Technical bottom items keep a low-clutter section-level action only.
+        props['data-subtle'] = 'true';
+      }
+      return h('button', props,
+        h(EditGlyph, { size: 12, className: 'po-revise-icon' }),
+        h('span', { className: 'po-revise-label' }, t('revisionPickSpot')));
+    }
+
+    /** Render the inline composer only at the spot the user selected. */
+    function revisionComposer(t, revision, field, index) {
+      if (revision === null || revision === undefined) return null;
+      if (revision.active === null || revision.active === undefined) return null;
+      if (revision.active.field !== field) return null;
+      const wantIndex = Number.isInteger(index) && index >= 0 ? index : null;
+      const activeIndex = revision.active.index === undefined ? null : revision.active.index;
+      if (activeIndex !== wantIndex) return null;
+      return h(InlineComposer, {
+        t,
+        ...revision.composerProps,
+        field,
+        index: wantIndex,
+        overrideHint: wantIndex !== null && SNAPSHOT_LIST_FIELDS.indexOf(field) !== -1,
+      });
+    }
+
+    /**
+     * Keep an item-targeted composer visible even if a background refresh
+     * removed that item: the draft stays, and Apply re-checks the spot locally.
+     */
+    function revisionComposerFallback(t, revision, field, renderedIndices) {
+      if (revision === null || revision === undefined) return null;
+      if (revision.active === null || revision.active === undefined) return null;
+      if (revision.active.field !== field) return null;
+      const activeIndex = revision.active.index === undefined ? null : revision.active.index;
+      if (activeIndex === null) return null;
+      if (Array.isArray(renderedIndices) && renderedIndices.indexOf(activeIndex) !== -1) return null;
+      return h(InlineComposer, {
+        t,
+        ...revision.composerProps,
+        field,
+        index: activeIndex,
+        overrideHint: SNAPSHOT_LIST_FIELDS.indexOf(field) !== -1,
+      });
+    }
+
+    /**
+     * Natural-language inline composer opened right at the wrong spot. There is
+     * no location/scope selector and no current-content preview: the user simply
+     * says what is wrong in their own words and the observer fixes that spot.
+     */
+    function InlineComposer({
+      t,
+      panelId,
+      composerId,
+      field,
+      index,
+      instruction,
+      busy,
+      revising,
+      errorText,
+      formErrorText,
+      overrideHint,
+      onInstructionChange,
+      onSubmit,
+      onCancel,
+      onDismissError,
+      instructionRef,
+    }) {
+      const inputId = `${panelId}-fix-${field}${index === null || index === undefined ? '' : `-${index}`}`;
+      const hintId = `${inputId}-hint`;
+      const overrideId = `${inputId}-override`;
+      const alertRef = useRef(null);
+      const hasLocalError = typeof formErrorText === 'string' && formErrorText !== '';
+      const hasServerError = typeof errorText === 'string' && errorText !== '';
+      const hasAlert = hasLocalError || hasServerError;
+      const instructionValue = typeof instruction === 'string' ? instruction : '';
+      const canApply = !busy && instructionValue.trim() !== '';
+      const location = formatRevisionLocation(t, field, index);
+      const describedBy = overrideHint === true ? `${hintId} ${overrideId}` : hintId;
+
+      // Local validation returns focus to the textarea; a server failure moves
+      // focus to the inline alert so it is announced and visible.
+      useEffect(() => {
+        if (busy || !hasAlert) return;
+        if (hasLocalError) {
+          const node = instructionRef && instructionRef.current;
+          if (node && typeof node.focus === 'function') {
+            try { node.focus(); return; } catch (error) { /* fall through to the alert */ }
+          }
+        }
+        const node = alertRef.current;
+        if (node && typeof node.focus === 'function') {
+          try { node.focus(); } catch (error) { /* focus is best-effort */ }
+        }
+      }, [busy, formErrorText, errorText, hasAlert, hasLocalError, instructionRef]);
+
+      const onKeyDown = (event) => {
+        if (!event || event.defaultPrevented || event.isComposing || event.keyCode === 229) return;
+        if (event.key === 'Escape' && !event.shiftKey && !event.ctrlKey && !event.altKey && !event.metaKey) {
+          event.preventDefault();
+          if (typeof event.stopPropagation === 'function') event.stopPropagation();
+          if (typeof onCancel === 'function') onCancel();
+        }
+      };
+
+      return h('form', {
+        className: 'po-composer',
+        id: composerId,
+        noValidate: true,
+        'aria-labelledby': `${inputId}-title`,
+        tabIndex: -1,
+        onSubmit,
+        onKeyDown,
+      },
+      h('div', { className: 'po-composer-head' },
+        h(EditGlyph, { size: 13, className: 'po-composer-icon' }),
+        h('h4', { className: 'po-composer-title', id: `${inputId}-title` }, t('revisionComposerTitle', { location }))),
+      h('div', { className: 'po-composer-label-row' },
+        h('label', { className: 'po-composer-label', htmlFor: inputId }, t('revisionInstructionLabel')),
+        h('span', { className: 'po-composer-count', 'aria-hidden': 'true' }, `${instructionValue.length}/${REVISION_INSTRUCTION_MAX}`)),
+      h('textarea', {
+        id: inputId,
+        ref: instructionRef,
+        className: 'po-textarea po-composer-input',
+        rows: 3,
+        maxLength: REVISION_INSTRUCTION_MAX,
+        placeholder: t('revisionInstructionPlaceholder'),
+        'aria-describedby': describedBy,
+        value: instructionValue,
+        disabled: busy,
+        onChange: (event) => {
+          if (typeof onInstructionChange === 'function') onInstructionChange(event.target.value);
+        },
+      }),
+      overrideHint === true
+        ? h('p', { className: 'po-hint po-composer-hint', id: overrideId }, t('revisionOverrideHint'))
+        : null,
+      h('p', { className: 'po-hint po-composer-hint', id: hintId }, t('revisionInstructionHint')),
+      hasAlert
+        ? h('div', { className: 'po-composer-alerts', ref: alertRef, tabIndex: -1 },
+          hasLocalError
+            ? h('div', { key: 'local-error', className: 'po-alert po-alert-error', role: 'alert' },
+              h(WarnGlyph, { size: 14, className: 'po-alert-icon' }),
+              h('div', { className: 'po-alert-body' }, h('span', { className: 'po-alert-text' }, formErrorText)))
+            : null,
+          hasServerError
+            ? h('div', { key: 'server-error', className: 'po-alert po-alert-error', role: 'alert' },
+              h(WarnGlyph, { size: 14, className: 'po-alert-icon' }),
+              h('div', { className: 'po-alert-body' }, h('span', { className: 'po-alert-text' }, errorText)),
+              typeof onDismissError === 'function'
+                ? h('button', {
+                  type: 'button',
+                  className: 'po-icon-btn',
+                  'aria-label': t('actionsDismiss'),
+                  onClick: onDismissError,
+                }, h(CloseGlyph, { size: 12 }))
+                : null)
+            : null)
+        : null,
+      h('div', { className: 'po-composer-actions' },
+        h('button', {
+          type: 'submit',
+          className: 'po-btn po-btn-primary po-btn-sm',
+          disabled: !canApply,
+        }, revising ? t('revisionApplying') : t('revisionApply')),
+        h('button', {
+          type: 'button',
+          className: 'po-btn po-btn-secondary po-btn-sm',
+          disabled: busy,
+          onClick: onCancel,
+        }, t('revisionCancel'))));
     }
 
     function StateCard({ icon, title, text, hint, children }) {
@@ -1698,13 +2725,14 @@ window.__ModuleLoader__.load({
 
     function ProgressBar({ t, value, phaseText }) {
       const percent = clamp(Math.round(value), 0, 100);
-      const valueText = phaseText === ''
-        ? t('progressValueText', { phase: t('progressPhaseFallback'), percent })
-        : t('progressValueText', { phase: phaseText, percent });
+      const valueText = t('progressValueText', {
+        phase: phaseText === '' ? t('progressPhaseFallback') : phaseText,
+        percent,
+      });
       return h('div', {
         className: 'po-bar',
         role: 'progressbar',
-        'aria-label': t('sectionProgress'),
+        'aria-label': t('statProgress'),
         'aria-valuemin': 0,
         'aria-valuemax': 100,
         'aria-valuenow': percent,
@@ -1730,7 +2758,7 @@ window.__ModuleLoader__.load({
       }));
     }
 
-    function OverviewCard({ t, observer, localeId, pressureInfo, threshold, highPressure, busy, onRefresh }) {
+    function OverviewCard({ t, observer, localeId, pressureInfo, threshold, highPressure, pressureUiEnabled, busy, onRefresh, editedFields }) {
       const progressRaw = finiteNumber(observer.progress);
       const progressValue = progressRaw === null ? null : clamp(Math.round(progressRaw), 0, 100);
       const phase = nonEmptyString(observer.phase);
@@ -1751,6 +2779,8 @@ window.__ModuleLoader__.load({
         : t('observerErrorFallback');
       const showError = observer.status === 'error';
       const thresholdPercent = formatPercent(threshold);
+      const edited = Array.isArray(editedFields) ? editedFields : [];
+      const statEdited = (field) => edited.indexOf(field) !== -1;
 
       let pressureDetail = t('pressureUnknown');
       if (pressureInfo !== null) {
@@ -1767,6 +2797,26 @@ window.__ModuleLoader__.load({
         }
       }
 
+      // Read-only inferred metrics: no 改这里 action here. The Host re-estimates
+      // progress/phase/confidence after the user corrects the judgment/outcomes.
+      const statHead = (field, labelKey, valueNode) => h('div', { className: 'po-stat-head' },
+        h('span', { className: 'po-stat-label' },
+          h('span', null, t(labelKey)),
+          h(EditedMark, { t, show: statEdited(field) })),
+        valueNode);
+
+      const pressureRow = pressureInfo !== null && pressureUiEnabled === true
+        ? h('div', { className: 'po-stat po-pressure' },
+          h('div', { className: 'po-stat-head' },
+            h('span', { className: 'po-stat-label' }, t('sectionPressure')),
+            h('span', { className: 'po-stat-value' }, formatPercent(pressureInfo.ratio))),
+          h(PressureBar, { t, ratio: pressureInfo.ratio, high: highPressure, detail: pressureDetail }),
+          h('div', { className: 'po-overview-meta' },
+            h('span', null, pressureDetail),
+            h('span', null, t('pressureThreshold', { percent: thresholdPercent })),
+            pressureInfo.fromCurrent ? null : h('span', null, t('pressureRecordedNote'))))
+        : null;
+
       return h('div', { className: 'po-card po-overview' },
         showError ? h('div', { className: 'po-alert po-alert-error', role: 'alert' },
           h(WarnGlyph, { size: 14, className: 'po-alert-icon' }),
@@ -1779,41 +2829,27 @@ window.__ModuleLoader__.load({
             disabled: busy,
             onClick: onRefresh,
           }, t('actionsRetry'))) : null,
-        noChanges ? h('p', { className: 'po-hint', role: 'status' }, t('panelNoChangesSince')) : null,
-        h('div', { className: 'po-overview-grid' },
-          h('div', { className: 'po-stat po-progress' },
-            h('div', { className: 'po-stat-head' },
-              h('span', { className: 'po-stat-label' }, t('sectionProgress')),
-              h('span', { className: 'po-stat-value' }, progressValue !== null ? formatPercent(progressValue / 100) : t('progressUnknownShort'))),
+        h('div', { className: 'po-stats' },
+          h('div', { className: 'po-stat' },
+            statHead('progress', 'statProgress', h('span', { className: 'po-stat-value' },
+              progressValue !== null ? formatPercent(progressValue / 100) : t('progressUnknownShort'))),
             progressValue !== null
               ? h(ProgressBar, { t, value: progressValue, phaseText: phase })
-              : h('p', { className: 'po-hint' }, t('progressUnknown')),
-            h('div', { className: 'po-phase-row' },
-              h('span', { className: 'po-stat-label' }, t('sectionPhase')),
-              h('span', { className: 'po-chip po-phase-chip' }, phaseText)),
-            h('div', { className: 'po-phase-row' },
-              h('span', { className: 'po-stat-label' }, t('metaConfidence')),
-              h('span', {
-                className: 'po-chip po-confidence-chip',
-                'data-confidence': confidence,
-                'data-tone': confidenceTone,
-              }, confidenceText))),
-          h('div', { className: 'po-stat po-pressure' },
-            h('div', { className: 'po-stat-head' },
-              h('span', { className: 'po-stat-label' }, t('sectionPressure')),
-              h('span', { className: 'po-stat-value' }, pressureInfo !== null ? formatPercent(pressureInfo.ratio) : t('pressureUnknownShort'))),
-            pressureInfo !== null
-              ? h(PressureBar, { t, ratio: pressureInfo.ratio, high: highPressure, detail: pressureDetail })
-              : h('p', { className: 'po-hint' }, t('pressureUnknown')),
-            pressureInfo !== null
-              ? h('div', { className: 'po-overview-meta' },
-                h('span', null, pressureDetail),
-                h('span', null, t('pressureThreshold', { percent: thresholdPercent })),
-                pressureInfo.fromCurrent ? null : h('span', null, t('pressureRecordedNote')))
-              : null)),
+              : h('p', { className: 'po-hint' }, t('progressUnknown'))),
+          h('div', { className: 'po-stat' },
+            statHead('phase', 'statPhase', h('span', { className: 'po-chip po-phase-chip' }, phaseText))),
+          h('div', { className: 'po-stat' },
+            statHead('confidence', 'statConfidence', h('span', {
+              className: 'po-chip po-confidence-chip',
+              'data-confidence': confidence,
+              'data-tone': confidenceTone,
+            }, confidenceText)))),
+        h('p', { className: 'po-hint po-metrics-hint' }, t('metricsHint')),
+        pressureRow,
         h('div', { className: 'po-overview-meta' },
           h('span', null, t('panelLastObserved', { time: lastObserved })),
           lastChecked !== '' ? h('span', null, lastChecked) : null),
+        noChanges ? h('p', { className: 'po-hint', role: 'status' }, t('panelNoChangesSince')) : null,
         observer.scanTruncated === true
           ? h('p', { className: 'po-warn-line' },
             h(WarnGlyph, { size: 12 }),
@@ -1847,73 +2883,104 @@ window.__ModuleLoader__.load({
           canStartNew && !manual ? null : h('span', { className: 'po-alert-hint' }, t('pressureManualHint'))));
     }
 
-    function UnderstandingSection({ t, text }) {
+    function UnderstandingSection({ t, text, revision, edited }) {
       const content = nonEmptyString(text);
-      return h(Section, { title: t('sectionUnderstanding') },
-        content === ''
-          ? h('p', { className: 'po-empty-note' }, t('understandingEmpty'))
-          : h(MarkdownLite, { text: content }),
-        content !== '' ? h('p', { className: 'po-hint' }, t('understandingDisclaimer')) : null);
+      return h(Section, {
+        t,
+        title: t('sectionOverallJudgment'),
+        icon: h(EyeGlyph, { size: 14, className: 'po-section-icon' }),
+        edited: edited === true,
+        // Correcting the overall judgment is the primary correction path.
+        action: revisionAction(t, revision, 'understanding', null, { emphasis: true }),
+      },
+      content === ''
+        ? h('p', { className: 'po-empty-note' }, t('understandingEmpty'))
+        : h(MarkdownLite, { text: content }),
+      revisionComposer(t, revision, 'understanding', null),
+      content !== '' ? h('p', { className: 'po-hint' }, t('understandingDisclaimer')) : null);
     }
 
-    function MilestonesSection({ t, milestones }) {
+    function MadeSection({ t, milestones, revision, edited }) {
       const items = [];
       if (Array.isArray(milestones)) {
-        for (const raw of milestones) {
+        for (let rawIndex = 0; rawIndex < milestones.length; rawIndex += 1) {
+          const raw = milestones[rawIndex];
           if (isRecord(raw)) {
             const title = nonEmptyString(raw.title);
             if (title === '') continue;
             items.push({
               title,
               status: normalizeMilestoneStatus(raw.status),
-              evidence: normalizePathList(raw.evidence),
+              sourceIndex: rawIndex,
             });
           } else if (typeof raw === 'string' && raw.trim() !== '') {
-            items.push({ title: raw.trim(), status: 'unknown', evidence: [] });
+            items.push({ title: raw.trim(), status: 'unknown', sourceIndex: rawIndex });
           }
         }
       }
-      return h(Section, { title: t('sectionMilestones') },
-        items.length === 0
-          ? h('p', { className: 'po-empty-note' }, t('milestonesEmpty'))
-          : h('ul', { className: 'po-milestones' }, items.map((item, index) => h('li', {
-            key: `m-${index}`,
-            className: 'po-milestone',
-            'data-status': item.status,
-          },
-          h('div', { className: 'po-milestone-row' },
-            h('span', { className: 'po-milestone-dot', 'aria-hidden': 'true' }),
-            h('span', { className: 'po-milestone-title' }, item.title),
-            h('span', { className: 'po-milestone-status' }, milestoneStatusLabel(t, item.status))),
-          h(ItemPaths, { t, label: t('evidenceLabel'), paths: item.evidence })))));
+      const toneFor = (status) => (status === 'done' ? 'success' : status === 'active' ? 'brand' : 'neutral');
+      return h(Section, {
+        t,
+        title: t('sectionMade'),
+        icon: h(CheckGlyph, { size: 14, className: 'po-section-icon' }),
+        edited: edited === true,
+        action: revisionAction(t, revision, 'milestones', null),
+      },
+      items.length === 0
+        ? h('p', { className: 'po-empty-note' }, t('madeEmpty'))
+        : h('ul', { className: 'po-made-list' }, items.map((item) => h('li', {
+          key: `m-${item.sourceIndex}`,
+          className: 'po-made-item',
+          'data-status': item.status,
+        },
+        h('div', { className: 'po-made-row' },
+          h('span', { className: 'po-made-dot', 'aria-hidden': 'true' }),
+          h('span', { className: 'po-made-title' }, item.title),
+          h('span', { className: 'po-chip po-made-status', 'data-tone': toneFor(item.status) }, milestoneStatusLabel(t, item.status)),
+          revisionAction(t, revision, 'milestones', item.sourceIndex)),
+        revisionComposer(t, revision, 'milestones', item.sourceIndex)))),
+      revisionComposer(t, revision, 'milestones', null),
+      revisionComposerFallback(t, revision, 'milestones', items.map((item) => item.sourceIndex)));
     }
 
-    function NextStepsSection({ t, nextSteps }) {
+    function NextStepsSection({ t, nextSteps, revision, edited }) {
       const items = [];
       if (Array.isArray(nextSteps)) {
-        for (const raw of nextSteps) {
+        for (let rawIndex = 0; rawIndex < nextSteps.length; rawIndex += 1) {
+          const raw = nextSteps[rawIndex];
           if (!isRecord(raw)) continue;
           const title = nonEmptyString(raw.title);
           if (title === '') continue;
           items.push({
             title,
             reason: nonEmptyString(raw.reason),
-            files: normalizePathList(raw.files),
+            sourceIndex: rawIndex,
           });
         }
       }
-      return h(Section, { title: t('sectionNextSteps') },
-        items.length === 0
-          ? h('p', { className: 'po-empty-note' }, t('nextStepsEmpty'))
-          : h('ol', { className: 'po-next-steps' }, items.map((item, index) => h('li', {
-            key: `n-${index}`,
-            className: 'po-next-step',
-          },
-          h('span', { className: 'po-next-step-index', 'aria-hidden': 'true' }, String(index + 1)),
-          h('div', { className: 'po-next-step-body' },
-            h('div', { className: 'po-next-step-title' }, item.title),
-            item.reason === '' ? null : h('p', { className: 'po-next-step-reason' }, item.reason),
-            h(ItemPaths, { t, label: t('relatedFilesLabel'), paths: item.files }))))));
+      return h(Section, {
+        t,
+        title: t('sectionNextSteps'),
+        icon: h(NextGlyph, { size: 14, className: 'po-section-icon' }),
+        edited: edited === true,
+        action: revisionAction(t, revision, 'nextSteps', null),
+      },
+      items.length === 0
+        ? h('p', { className: 'po-empty-note' }, t('nextUpEmpty'))
+        : h('ol', { className: 'po-next-list' }, items.map((item) => h('li', {
+          key: `n-${item.sourceIndex}`,
+          className: 'po-next-item',
+        },
+        h('div', { className: 'po-next-row' },
+          h('span', { className: 'po-next-num', 'aria-hidden': 'true' }, String(item.sourceIndex + 1)),
+          h('div', { className: 'po-next-body' },
+            h('div', { className: 'po-next-head' },
+              h('span', { className: 'po-next-title' }, item.title),
+              revisionAction(t, revision, 'nextSteps', item.sourceIndex)),
+            item.reason === '' ? null : h('p', { className: 'po-next-reason' }, item.reason))),
+        revisionComposer(t, revision, 'nextSteps', item.sourceIndex)))),
+      revisionComposer(t, revision, 'nextSteps', null),
+      revisionComposerFallback(t, revision, 'nextSteps', items.map((item) => item.sourceIndex)));
     }
 
     function ItemPaths({ t, label, paths }) {
@@ -1927,49 +2994,96 @@ window.__ModuleLoader__.load({
         }, path))));
     }
 
-    function KeyFilesSection({ t, keyFiles }) {
+    function ModelAdviceSection({ t, advice, revision, edited }) {
+      const items = normalizeModelAdvice(advice);
+      return h(Section, {
+        t,
+        title: t('sectionModelAdvice'),
+        tier: 'sub',
+        edited: edited === true,
+        action: revisionAction(t, revision, 'modelAdvice', null),
+      },
+      items.length === 0
+        ? h('p', { className: 'po-empty-note' }, t('modelAdviceEmpty'))
+        : h('ul', { className: 'po-advice-list' }, items.map((item) => h('li', {
+          key: `a-${item.sourceIndex}`,
+          className: 'po-advice-item',
+        },
+        h('div', { className: 'po-advice-head' },
+          h('span', { className: 'po-advice-title' }, item.title),
+          revisionAction(t, revision, 'modelAdvice', item.sourceIndex)),
+        item.detail === '' ? null : h('p', { className: 'po-advice-detail' }, item.detail),
+        h(ItemPaths, { t, label: t('relatedFilesLabel'), paths: item.files }),
+        revisionComposer(t, revision, 'modelAdvice', item.sourceIndex)))),
+      revisionComposer(t, revision, 'modelAdvice', null),
+      revisionComposerFallback(t, revision, 'modelAdvice', items.map((item) => item.sourceIndex)));
+    }
+
+    function KeyFilesSection({ t, keyFiles, revision, edited }) {
       const items = [];
       if (Array.isArray(keyFiles)) {
-        for (const raw of keyFiles) {
+        for (let rawIndex = 0; rawIndex < keyFiles.length; rawIndex += 1) {
+          const raw = keyFiles[rawIndex];
           if (!isRecord(raw)) continue;
           const path = nonEmptyString(raw.path);
           if (path === '') continue;
           if (items.some((existing) => existing.path === path)) continue;
-          items.push({ path, why: nonEmptyString(raw.why) });
+          items.push({ path, why: nonEmptyString(raw.why), sourceIndex: rawIndex });
         }
       }
-      return h(Section, { title: t('sectionKeyFiles'), ariaLabel: t('keyFilesAria') },
-        items.length === 0
-          ? h('p', { className: 'po-empty-note' }, t('keyFilesEmpty'))
-          : h('ul', { className: 'po-key-files' }, items.map((item, index) => h('li', {
-            key: `k-${index}`,
-            className: 'po-key-file',
-          },
-          h('code', { className: 'po-path-chip po-key-file-path', title: item.path }, item.path),
-          item.why === '' ? null : h('p', { className: 'po-key-file-why' }, item.why)))));
+      return h(Section, {
+        t,
+        title: t('sectionKeyFiles'),
+        tier: 'sub',
+        ariaLabel: t('keyFilesAria'),
+        edited: edited === true,
+        action: revisionAction(t, revision, 'keyFiles', null),
+      },
+      items.length === 0
+        ? h('p', { className: 'po-empty-note' }, t('keyFilesEmpty'))
+        : h('ul', { className: 'po-key-list' }, items.map((item) => h('li', {
+          key: `k-${item.sourceIndex}`,
+          className: 'po-key-item',
+        },
+        h('div', { className: 'po-key-head' },
+          h('code', { className: 'po-path-chip po-key-file-path', title: item.path }, item.path)),
+        item.why === '' ? null : h('p', { className: 'po-key-file-why' }, item.why)))),
+      revisionComposer(t, revision, 'keyFiles', null));
     }
 
-    function RisksSection({ t, risks }) {
+    function RisksSection({ t, risks, revision, edited }) {
       const items = [];
       if (Array.isArray(risks)) {
-        for (const raw of risks) {
+        for (let rawIndex = 0; rawIndex < risks.length; rawIndex += 1) {
+          const raw = risks[rawIndex];
           if (typeof raw !== 'string') continue;
           const text = raw.trim();
-          if (text !== '') items.push(text);
+          if (text !== '') items.push({ text, sourceIndex: rawIndex });
         }
       }
-      return h(Section, { title: t('sectionRisks') },
-        items.length === 0
-          ? h('p', { className: 'po-empty-note' }, t('risksEmpty'))
-          : h('ul', { className: 'po-risks' }, items.map((risk, index) => h('li', {
-            key: `r-${index}`,
-            className: 'po-risk',
-          },
+      return h(Section, {
+        t,
+        title: t('sectionRisks'),
+        icon: h(WarnGlyph, { size: 14, className: 'po-section-icon' }),
+        edited: edited === true,
+        action: revisionAction(t, revision, 'risks', null),
+      },
+      items.length === 0
+        ? h('p', { className: 'po-empty-note' }, t('watchEmpty'))
+        : h('ul', { className: 'po-watch-list' }, items.map((risk) => h('li', {
+          key: `r-${risk.sourceIndex}`,
+          className: 'po-watch-item',
+        },
+        h('div', { className: 'po-watch-row' },
           h(WarnGlyph, { size: 12 }),
-          h('span', null, risk)))));
+          h('span', { className: 'po-watch-text' }, risk.text),
+          revisionAction(t, revision, 'risks', risk.sourceIndex)),
+        revisionComposer(t, revision, 'risks', risk.sourceIndex)))),
+      revisionComposer(t, revision, 'risks', null),
+      revisionComposerFallback(t, revision, 'risks', items.map((item) => item.sourceIndex)));
     }
 
-    function RecentChangesSection({ t, observer, localeId }) {
+    function RecentChangesSection({ t, observer, localeId, revision, edited }) {
       const summary = nonEmptyString(observer.changeSummary);
       const items = [];
       if (Array.isArray(observer.recentChanges)) {
@@ -1988,21 +3102,28 @@ window.__ModuleLoader__.load({
       items.sort((left, right) => (right.at ?? 0) - (left.at ?? 0) || left.path.localeCompare(right.path));
       const shown = items.slice(0, MAX_RECENT_CHANGES);
       const more = items.length - shown.length;
-      return h(Section, { title: t('sectionRecentChanges') },
-        summary !== '' ? h('p', { className: 'po-change-summary' }, summary) : null,
-        shown.length === 0
-          ? (summary === '' ? h('p', { className: 'po-empty-note' }, t('changesEmpty')) : null)
-          : h('ul', { className: 'po-changes' }, shown.map((change, index) => {
-            const meta = [formatMoment(change.at, localeId), formatBytes(change.size)].filter(part => part !== '').join(' · ');
-            return h('li', { key: `c-${index}`, className: 'po-change' },
-              h('span', { className: 'po-change-action', 'data-action': change.action }, changeActionLabel(t, change.action)),
-              h('span', { className: 'po-change-path', title: change.path }, change.path),
-              meta === '' ? null : h('span', { className: 'po-change-meta' }, meta));
-          })),
-        more > 0 ? h('p', { className: 'po-hint' }, t('changesMore', { count: more })) : null);
+      return h(Section, {
+        t,
+        title: t('sectionRecentChanges'),
+        tier: 'sub',
+        edited: edited === true,
+        action: revisionAction(t, revision, 'changeSummary', null),
+      },
+      summary !== '' ? h('p', { className: 'po-change-summary' }, summary) : null,
+      revisionComposer(t, revision, 'changeSummary', null),
+      shown.length === 0
+        ? (summary === '' ? h('p', { className: 'po-empty-note' }, t('changesEmpty')) : null)
+        : h('ul', { className: 'po-changes' }, shown.map((change, index) => {
+          const meta = [formatMoment(change.at, localeId), formatBytes(change.size)].filter(part => part !== '').join(' · ');
+          return h('li', { key: `c-${index}`, className: 'po-change' },
+            h('span', { className: 'po-change-action', 'data-action': change.action }, changeActionLabel(t, change.action)),
+            h('span', { className: 'po-change-path', title: change.path }, change.path),
+            meta === '' ? null : h('span', { className: 'po-change-meta' }, meta));
+        })),
+      more > 0 ? h('p', { className: 'po-hint' }, t('changesMore', { count: more })) : null);
     }
 
-    function HandoffSection({ t, observer, localeId, sessionInfo }) {
+    function HandoffSection({ t, observer, localeId, sessionInfo, scopeExcluded, revision, edited }) {
       const handoffText = nonEmptyString(observer.handoff);
       const config = isRecord(observer.config) ? observer.config : null;
       const autoHandoff = config && typeof config.autoHandoff === 'boolean' ? config.autoHandoff : null;
@@ -2013,6 +3134,7 @@ window.__ModuleLoader__.load({
       const isNew = Boolean(sessionInfo && sessionInfo.isNewConversation === true);
       const autoReady = Boolean(sessionInfo && sessionInfo.autoHandoffReady === true);
       const eligible = !sessionInfo || sessionInfo.handoffEligible !== false;
+      const excludedFromScope = scopeExcluded === true;
 
       let chipText = t('handoffChipNotInjected');
       let chipTone = 'neutral';
@@ -2031,36 +3153,46 @@ window.__ModuleLoader__.load({
       const lastHandoff = isRecord(observer.lastHandoff) ? observer.lastHandoff : null;
       const lastHandoffAt = lastHandoff ? formatDateTime(lastHandoff.at, localeId) : '';
 
-      return h(Section, { title: t('sectionHandoff') },
-        handoffText === ''
-          ? h('p', { className: 'po-empty-note' }, t('handoffEmpty'))
-          : h('p', { className: 'po-handoff-text' }, handoffText),
-        sessionInfo === null
-          ? h('p', { className: 'po-hint' }, t('handoffNoSession'))
-          : h('div', { className: 'po-handoff-state' },
-            h('span', { className: 'po-chip', 'data-tone': chipTone }, chipText),
-            h('span', { className: 'po-hint' }, stateText)),
-        sessionInfo !== null && !live
-          ? h('p', { className: 'po-warn-line' }, h(WarnGlyph, { size: 12 }), h('span', null, t('handoffNotLive')))
-          : null,
-        sessionInfo !== null && isNew && !eligible
-          ? h('p', { className: 'po-hint' }, t('handoffNewConversationNotEligible'))
-          : null,
-        sessionInfo !== null && isNew && eligible && autoReady && !injected && !pending
-          ? h('p', { className: 'po-hint' }, t('handoffNewConversationReady'))
-          : null,
-        sessionInfo !== null && isNew && eligible && !autoReady && !injected && !pending && autoHandoff === true
-          ? h('p', { className: 'po-hint' }, t('handoffNewConversationIdle'))
-          : null,
-        autoHandoff === null
-          ? null
-          : h('p', { className: 'po-hint' }, t(autoHandoff ? 'handoffAutoHandoffOn' : 'handoffAutoHandoffOff')),
-        lastHandoff === null
-          ? null
-          : h('div', { className: 'po-last-handoff' },
-            h('span', null, t('handoffLastTitle')),
-            lastHandoff.reason === undefined ? null : h('span', null, t('handoffLastReason', { reason: handoffReasonLabel(t, lastHandoff.reason) })),
-            lastHandoffAt === '' ? null : h('span', null, t('handoffLastTime', { time: lastHandoffAt }))));
+      return h(Section, {
+        t,
+        title: t('sectionHandoff'),
+        tier: 'sub',
+        edited: edited === true,
+        action: revisionAction(t, revision, 'handoff', null),
+      },
+      handoffText === ''
+        ? h('p', { className: 'po-empty-note' }, t('handoffEmpty'))
+        : h('p', { className: 'po-handoff-text' }, handoffText),
+      revisionComposer(t, revision, 'handoff', null),
+      sessionInfo === null
+        ? h('p', { className: 'po-hint' }, t('handoffNoSession'))
+        : h('div', { className: 'po-handoff-state' },
+          h('span', { className: 'po-chip', 'data-tone': chipTone }, chipText),
+          h('span', { className: 'po-hint' }, stateText)),
+      sessionInfo !== null && !live
+        ? h('p', { className: 'po-warn-line' }, h(WarnGlyph, { size: 12 }), h('span', null, t('handoffNotLive')))
+        : null,
+      sessionInfo !== null && excludedFromScope
+        ? h('p', { className: 'po-warn-line' }, h(WarnGlyph, { size: 12 }), h('span', null, t('handoffScopeExcluded')))
+        : null,
+      sessionInfo !== null && isNew && !eligible && !excludedFromScope
+        ? h('p', { className: 'po-hint' }, t('handoffNewConversationNotEligible'))
+        : null,
+      sessionInfo !== null && isNew && eligible && autoReady && !injected && !pending && !excludedFromScope
+        ? h('p', { className: 'po-hint' }, t('handoffNewConversationReady'))
+        : null,
+      sessionInfo !== null && isNew && eligible && !autoReady && !injected && !pending && autoHandoff === true && !excludedFromScope
+        ? h('p', { className: 'po-hint' }, t('handoffNewConversationIdle'))
+        : null,
+      autoHandoff === null || excludedFromScope
+        ? null
+        : h('p', { className: 'po-hint' }, t(autoHandoff ? 'handoffAutoHandoffOn' : 'handoffAutoHandoffOff')),
+      lastHandoff === null
+        ? null
+        : h('div', { className: 'po-last-handoff' },
+          h('span', null, t('handoffLastTitle')),
+          lastHandoff.reason === undefined ? null : h('span', null, t('handoffLastReason', { reason: handoffReasonLabel(t, lastHandoff.reason) })),
+          lastHandoffAt === '' ? null : h('span', null, t('handoffLastTime', { time: lastHandoffAt }))));
     }
 
     function DetailsSection({ t, observer, localeId }) {
@@ -2086,15 +3218,13 @@ window.__ModuleLoader__.load({
           ? t('metaFilesValue', { files: formatNumber(files, localeId), text: formatNumber(textFiles, localeId) })
           : t('metaFilesSimple', { files: formatNumber(files, localeId) });
       }
-      const confidence = normalizeConfidence(observer.confidence);
-      const confidenceText = confidenceLabel(t, confidence);
       const language = config === null
         ? ''
         : config.language === 'zh'
           ? t('languageZh')
           : config.language === 'en' ? t('languageEn') : '';
 
-      return h(Section, { title: t('sectionDetails') },
+      return h(Section, { t, title: t('sectionDetails'), tier: 'sub' },
         h('dl', { className: 'po-detail-list' },
           h('div', { className: 'po-detail-row' },
             h('dt', { className: 'po-detail-label' }, t('metaModel')),
@@ -2105,9 +3235,6 @@ window.__ModuleLoader__.load({
           h('div', { className: 'po-detail-row' },
             h('dt', { className: 'po-detail-label' }, t('metaFiles')),
             h('dd', { className: 'po-detail-value' }, filesText)),
-          h('div', { className: 'po-detail-row' },
-            h('dt', { className: 'po-detail-label' }, t('metaConfidence')),
-            h('dd', { className: 'po-detail-value', 'data-confidence': confidence }, confidenceText)),
           h('div', { className: 'po-detail-row' },
             h('dt', { className: 'po-detail-label' }, t('metaLanguage')),
             h('dd', { className: 'po-detail-value' }, language !== '' ? language : t('metaUnknown')))));
@@ -2122,11 +3249,272 @@ window.__ModuleLoader__.load({
         ? stateFile
         : `$DSH_HOME/${stateFile}`;
       const readsRequests = privacy && privacy.readsUserRequests === true;
-      return h('section', { className: 'po-section', 'aria-label': t('privacyTitle') },
-        h('h3', { className: 'po-section-title' }, t('privacyTitle')),
+      return h('section', { className: 'po-section po-privacy-section', 'data-tier': 'sub', 'aria-label': t('privacyTitle') },
+        h('div', { className: 'po-section-head' },
+          h('h3', { className: 'po-section-title' }, h('span', { className: 'po-section-title-text' }, t('privacyTitle')))),
         h('p', { className: 'po-privacy-note', 'data-po-privacy': '' },
           t(readsRequests ? 'privacyBodyGeneric' : 'privacyBody', { file: stateFileDisplay })));
     }
+
+    /**
+     * Compact manual-edit indicator: count, last-edited time and the two-step
+     * reset. Reset errors render inline here; if the indicator unmounts (poll
+     * drops the overrides) the shared top banner takes over.
+     */
+    function SnapshotEditedNote({ t, panelId, snapshotEdit, localeId, busy, revisionActive, resetArmed, resetting, errorText, onReset, onDismissError }) {
+      const fields = [];
+      if (snapshotEdit !== null && Array.isArray(snapshotEdit.fields)) {
+        for (const key of snapshotEdit.fields) {
+          if (typeof key !== 'string' || fields.indexOf(key) !== -1) continue;
+          if (snapshotFieldLabel(t, key) !== '') fields.push(key);
+        }
+      }
+      const count = fields.length > 0 ? fields.length : (snapshotEdit !== null && snapshotEdit.edited === true ? 1 : 0);
+      const editedAt = snapshotEdit !== null ? formatDateTime(snapshotEdit.editedAt, localeId) : '';
+      const alertRef = useRef(null);
+      const hasError = typeof errorText === 'string' && errorText !== '';
+      const resetHintId = `${panelId}-reset-hint`;
+
+      useEffect(() => {
+        if (!hasError || busy) return;
+        const node = alertRef.current;
+        if (node && typeof node.focus === 'function') {
+          try { node.focus(); } catch (error) { /* focus is best-effort */ }
+        }
+      }, [hasError, errorText, busy]);
+
+      const resetTitle = revisionActive
+        ? t('toggleEditingLocked')
+        : (resetArmed ? t('revisionResetConfirmHint') : t('revisionResetHint'));
+
+      return h('section', { className: 'po-edited-note', 'aria-label': t('snapshotEditedAria') },
+        h('div', { className: 'po-edited-row' },
+          h('span', { className: 'po-chip po-edited-chip', 'data-tone': 'brand', title: t('snapshotEditedHint') }, t('snapshotEditedBadge')),
+          count > 0 ? h('span', { className: 'po-edited-meta' }, t('snapshotEditedCount', { count })) : null,
+          editedAt !== '' ? h('span', { className: 'po-edited-meta' }, t('snapshotEditedAt', { time: editedAt })) : null,
+          h('button', {
+            type: 'button',
+            className: 'po-btn po-btn-secondary po-btn-sm po-edited-reset',
+            'data-confirm': resetArmed ? 'true' : undefined,
+            title: resetTitle,
+            'aria-describedby': resetArmed ? resetHintId : undefined,
+            disabled: busy || revisionActive,
+            onClick: onReset,
+          }, resetting ? t('revisionResetting') : (resetArmed ? t('revisionResetConfirm') : t('revisionReset')))),
+        resetArmed
+          ? h('p', { className: 'po-hint', id: resetHintId, role: 'status' }, t('revisionResetConfirmHint'))
+          : null,
+        hasError
+          ? h('div', { className: 'po-alert po-alert-error po-edited-alert', role: 'alert', ref: alertRef, tabIndex: -1 },
+            h(WarnGlyph, { size: 14, className: 'po-alert-icon' }),
+            h('div', { className: 'po-alert-body' }, h('span', { className: 'po-alert-text' }, errorText)),
+            typeof onDismissError === 'function'
+              ? h('button', {
+                type: 'button',
+                className: 'po-icon-btn',
+                'aria-label': t('actionsDismiss'),
+                onClick: onDismissError,
+              }, h(CloseGlyph, { size: 12 }))
+              : null)
+          : null);
+    }
+
+    /**
+     * Controlled bottom disclosure (settings, model suggestions). The header is
+     * a keyboard-reachable button with aria-expanded/aria-controls; content is
+     * only rendered while open so hidden controls cannot take focus or show
+     * stale errors.
+     */
+    function Disclosure({ t, panelId, id, icon, title, meta, headTitle, open, locked, lockedHint, onToggle, children }) {
+      const bodyId = `${panelId}-${id}-body`;
+      const headId = `${panelId}-${id}-head`;
+      return h('section', {
+        className: 'po-disclosure',
+        'data-open': open === true ? 'true' : 'false',
+        'data-po-disclosure': id,
+        'aria-labelledby': headId,
+      },
+      h('button', {
+        type: 'button',
+        id: headId,
+        className: 'po-disclosure-head',
+        'aria-expanded': open === true ? 'true' : 'false',
+        'aria-controls': bodyId,
+        disabled: locked === true,
+        title: locked === true ? lockedHint : headTitle,
+        onClick: onToggle,
+      },
+      h('span', { className: 'po-disclosure-icon' }, icon),
+      h('span', { className: 'po-disclosure-title' }, title),
+      meta !== undefined && meta !== '' ? h('span', { className: 'po-disclosure-meta' }, meta) : null,
+      h('span', { className: 'po-disclosure-chevron', 'aria-hidden': 'true' }, h(ChevronGlyph, { size: 12 }))),
+      open === true
+        ? h('div', { className: 'po-disclosure-body', id: bodyId, role: 'region', 'aria-labelledby': headId }, children)
+        : null);
+    }
+
+    /**
+     * Observed-conversation scope list. Plain component: it receives a
+     * `titleFor` lookup and never calls hooks itself.
+     */
+    function ScopeSection({
+      t,
+      conversations,
+      excludedIds,
+      sessionId,
+      busy,
+      errorText,
+      currentExcluded,
+      currentSwitchRef,
+      scopeHintId,
+      onToggle,
+      onIncludeAll,
+      onOnlyCurrent,
+      onReincludeCurrent,
+      onDismissError,
+      titleFor,
+    }) {
+      const items = Array.isArray(conversations) ? conversations : [];
+      const excluded = Array.isArray(excludedIds) ? excludedIds : [];
+      const currentId = typeof sessionId === 'string' ? sessionId : '';
+      const includedCount = items.filter((item) => excluded.indexOf(item.sessionId) === -1).length;
+      const ineligibleCount = items.filter((item) => (
+        typeof item.origin === 'string' && Object.hasOwn(SCOPE_ORIGIN_KEYS, item.origin)
+      )).length;
+      const hasIneligible = ineligibleCount > 0;
+      const hintId = typeof scopeHintId === 'string' && scopeHintId !== '' ? scopeHintId : undefined;
+      const allIncluded = excluded.length === 0;
+      const currentInList = currentId !== '' && items.some((item) => item.sessionId === currentId);
+      const onlyCurrentExcluded = currentInList
+        ? items.map((item) => item.sessionId).filter((id) => id !== currentId)
+        : [];
+      const onlyCurrentActive = currentInList
+        && onlyCurrentExcluded.length === excluded.length
+        && onlyCurrentExcluded.every((id) => excluded.indexOf(id) !== -1);
+      const hasError = typeof errorText === 'string' && errorText !== '';
+
+      return h(Section, { t, title: t('sectionScope'), tier: 'sub' },
+        h('p', { className: 'po-scope-summary', role: 'status' },
+          hasIneligible
+            ? t('scopeSummaryWithIneligible', { included: includedCount, total: items.length, ineligible: ineligibleCount })
+            : t('scopeSummary', { included: includedCount, total: items.length })),
+        hasError
+          ? h('div', { className: 'po-alert po-alert-error', role: 'alert' },
+            h(WarnGlyph, { size: 14, className: 'po-alert-icon' }),
+            h('div', { className: 'po-alert-body' }, h('span', { className: 'po-alert-text' }, errorText)),
+            typeof onDismissError === 'function'
+              ? h('button', {
+                type: 'button',
+                className: 'po-icon-btn',
+                'aria-label': t('actionsDismiss'),
+                onClick: onDismissError,
+              }, h(CloseGlyph, { size: 12 }))
+              : null)
+          : null,
+        currentExcluded === true
+          ? h('div', { className: 'po-scope-inline-notice' },
+            h(WarnGlyph, { size: 12 }),
+            h('span', { className: 'po-scope-inline-text' }, t('scopeExcludedInline')),
+            typeof onReincludeCurrent === 'function'
+              ? h('button', {
+                type: 'button',
+                className: 'po-link-btn',
+                'aria-disabled': busy ? 'true' : undefined,
+                onClick: () => { if (busy) return; onReincludeCurrent(); },
+              }, t('scopeReincludeCurrent'))
+              : null)
+          : null,
+        h('div', { className: 'po-scope-actions' },
+          h('button', {
+            type: 'button',
+            className: 'po-btn po-btn-secondary po-scope-action',
+            disabled: busy || allIncluded,
+            onClick: onIncludeAll,
+          }, t('scopeIncludeAll')),
+          currentInList
+            ? h('button', {
+              type: 'button',
+              className: 'po-btn po-btn-secondary po-scope-action',
+              title: t('scopeOnlyCurrentHint'),
+              disabled: busy || onlyCurrentActive,
+              onClick: onOnlyCurrent,
+            }, t('scopeOnlyCurrent'))
+            : null),
+        items.length === 0
+          ? h('p', { className: 'po-empty-note' }, t('scopeEmpty'))
+          : h('ul', { className: 'po-scope-list', 'aria-label': t('scopeListAria') }, items.map((item) => {
+            const id = item.sessionId;
+            const included = excluded.indexOf(id) === -1;
+            const isCurrent = id === currentId;
+            const title = typeof titleFor === 'function' ? titleFor(id) : '';
+            const name = scopeConversationName(t, id, title);
+            const originKey = typeof item.origin === 'string' && Object.hasOwn(SCOPE_ORIGIN_KEYS, item.origin)
+              ? SCOPE_ORIGIN_KEYS[item.origin]
+              : null;
+            const ineligible = originKey !== null;
+            const baseLabel = ineligible
+              ? t('scopeIneligibleToggleLabel', { name, origin: t(originKey) })
+              : t('scopeToggleLabel', { name });
+            const toggleLabel = isCurrent ? t('scopeCurrentSwitchLabel', { label: baseLabel }) : baseLabel;
+            return h('li', {
+              key: `scope-${id}`,
+              className: 'po-scope-row',
+              'data-current': isCurrent ? 'true' : undefined,
+              'data-included': included ? 'true' : 'false',
+              'data-ineligible': ineligible ? 'true' : undefined,
+            },
+            h('div', { className: 'po-scope-main' },
+              h('span', { className: 'po-scope-name', title: nonEmptyString(title) !== '' ? title : id }, name),
+              isCurrent || ineligible
+                ? h('div', { className: 'po-scope-meta' },
+                  isCurrent
+                    ? h('span', { className: 'po-chip po-scope-current', 'data-tone': 'brand' }, t('scopeCurrentBadge'))
+                    : null,
+                  ineligible
+                    ? h('span', { className: 'po-chip po-scope-origin' }, t(originKey))
+                    : null,
+                  ineligible
+                    ? h('span', { className: 'po-chip po-scope-ineligible', 'data-tone': 'muted' }, t('scopeOriginIneligible'))
+                    : null)
+                : null),
+            h('button', {
+              type: 'button',
+              role: 'switch',
+              'aria-checked': included,
+              'aria-label': toggleLabel,
+              ...(hintId === undefined ? {} : { 'aria-describedby': hintId }),
+              title: ineligible ? t('scopeOriginIneligibleHint') : undefined,
+              ref: isCurrent ? currentSwitchRef : undefined,
+              className: 'po-switch po-scope-switch',
+              disabled: busy,
+              onClick: () => { onToggle(id, !included); },
+            }, h('span', { className: 'po-switch-thumb', 'aria-hidden': 'true' })));
+          })),
+        h('p', { className: 'po-hint', ...(hintId === undefined ? {} : { id: hintId }) }, t('scopeHint')));
+    }
+
+    /**
+     * Wrapper that reads browser-only session titles through the slot's
+     * standard `useSessions` hook. Kept separate from ScopeSection so the
+     * hook is only called when the Host provides it.
+     */
+    function ScopeSectionWithTitles(props) {
+      const sessionState = props.useSessions((state) => state);
+      const byId = sessionState && isRecord(sessionState.byId) ? sessionState.byId : null;
+      const titleFor = (id) => {
+        if (byId === null || !Object.hasOwn(byId, id)) return '';
+        const summary = byId[id];
+        if (!isRecord(summary)) return '';
+        const displayTitle = nonEmptyString(summary.displayTitle);
+        if (displayTitle !== '') return displayTitle;
+        return nonEmptyString(summary.title);
+      };
+      const rest = { ...props };
+      delete rest.useSessions;
+      return h(ScopeSection, { ...rest, titleFor });
+    }
+
+    let panelIdCounter = 0;
 
     function ObserverPanel(props) {
       const {
@@ -2136,6 +3524,7 @@ window.__ModuleLoader__.load({
         getLocaleId,
         startNewConversation,
         canStartNewConversation,
+        useSessions,
       } = props;
 
       const [snapshot, setSnapshot] = useState(null);
@@ -2143,11 +3532,37 @@ window.__ModuleLoader__.load({
       const [loadError, setLoadError] = useState(null);
       const [action, setAction] = useState(null);
       const [actionError, setActionError] = useState(null);
+      const [actionErrorContext, setActionErrorContext] = useState(null);
+      const [statusNotice, setStatusNotice] = useState(null);
+      const [revisionTarget, setRevisionTarget] = useState(null);
+      const [revisionSelecting, setRevisionSelecting] = useState(false);
+      const [revisionInstruction, setRevisionInstruction] = useState('');
+      const [revisionFormError, setRevisionFormError] = useState(null);
+      const [resetArmed, setResetArmed] = useState(false);
+      const [settingsOpen, setSettingsOpen] = useState(false);
+      const [adviceOpen, setAdviceOpen] = useState(false);
 
       const aliveRef = useRef(true);
       const busyRef = useRef(false);
+      const actionSeqRef = useRef(0);
       const versionRef = useRef(0);
       const reloadRef = useRef(() => {});
+      const panelIdRef = useRef(null);
+      const instructionRef = useRef(null);
+      const fixButtonRef = useRef(null);
+      const revisionReturnRef = useRef(null);
+      const refocusOnCloseRef = useRef(false);
+      const scrollRef = useRef(null);
+      const currentScopeSwitchRef = useRef(null);
+      const reportStatusRef = useRef(reportStatus);
+      reportStatusRef.current = reportStatus;
+      const sessionRef = useRef(sessionId);
+      sessionRef.current = sessionId;
+      if (panelIdRef.current === null) {
+        panelIdCounter += 1;
+        panelIdRef.current = `po-panel-${panelIdCounter}`;
+      }
+      const panelId = panelIdRef.current;
 
       useEffect(() => {
         aliveRef.current = true;
@@ -2159,6 +3574,7 @@ window.__ModuleLoader__.load({
         setSnapshot(next);
         setLoadError(null);
         setActionError(null);
+        setActionErrorContext(null);
         const status = next && isRecord(next.observer) && typeof next.observer.status === 'string'
           ? next.observer.status
           : undefined;
@@ -2166,23 +3582,40 @@ window.__ModuleLoader__.load({
       }, [reportStatus]);
 
       const runAction = useCallback(async (kind, work) => {
-        if (busyRef.current) return;
+        if (busyRef.current) return false;
         busyRef.current = true;
+        const seq = actionSeqRef.current + 1;
+        actionSeqRef.current = seq;
+        const originSession = sessionRef.current;
         setAction(kind);
         setActionError(null);
+        setActionErrorContext(null);
+        setStatusNotice(null);
+        setResetArmed(false);
+        let succeeded = false;
         try {
           const next = await work();
-          if (!aliveRef.current) return;
+          // A session switch (or a newer action) makes this response stale:
+          // never apply another session's StateView, error, or success notice
+          // to the panel now showing a different conversation.
+          if (!aliveRef.current || sessionRef.current !== originSession || actionSeqRef.current !== seq) return false;
           if (next !== null && next !== undefined) applyState(next);
           else reloadRef.current(false);
+          succeeded = true;
         } catch (error) {
-          if (!aliveRef.current) return;
+          if (!aliveRef.current || sessionRef.current !== originSession || actionSeqRef.current !== seq) return false;
           const failure = toPoError(error);
-          if (failure.code !== 'aborted') setActionError(failure);
+          if (failure.code !== 'aborted') {
+            setActionError(failure);
+            setActionErrorContext(actionErrorContextFor(kind));
+          }
         } finally {
-          busyRef.current = false;
-          if (aliveRef.current) setAction(null);
+          if (actionSeqRef.current === seq) {
+            busyRef.current = false;
+            if (aliveRef.current && sessionRef.current === originSession) setAction(null);
+          }
         }
+        return succeeded;
       }, [applyState]);
 
       // Polling, wake refreshes, and in-flight abort. All state changes for one
@@ -2200,12 +3633,26 @@ window.__ModuleLoader__.load({
         let intervalId = null;
         const lifetime = new AbortController();
         versionRef.current += 1;
+        actionSeqRef.current += 1;
         busyRef.current = false;
         setSnapshot(null);
         setLoading(true);
         setLoadError(null);
         setActionError(null);
+        setActionErrorContext(null);
+        setStatusNotice(null);
         setAction(null);
+        // A session change closes any open composer, clears the draft, and
+        // resets the bottom disclosures.
+        setRevisionTarget(null);
+        setRevisionSelecting(false);
+        setRevisionInstruction('');
+        setRevisionFormError(null);
+        setResetArmed(false);
+        setSettingsOpen(false);
+        setAdviceOpen(false);
+        revisionReturnRef.current = null;
+        refocusOnCloseRef.current = false;
 
         const refreshState = async () => {
           if (disposed || lifetime.signal.aborted) return;
@@ -2222,8 +3669,11 @@ window.__ModuleLoader__.load({
               if (!aliveRef.current) return;
               setSnapshot(next);
               setLoadError(null);
-              if (typeof reportStatus === 'function') {
-                reportStatus(isRecord(next.observer) && typeof next.observer.status === 'string'
+              // Keep the latest callback without making its identity restart
+              // polling (which would wipe an open composer or its draft).
+              const report = reportStatusRef.current;
+              if (typeof report === 'function') {
+                report(isRecord(next.observer) && typeof next.observer.status === 'string'
                   ? next.observer.status
                   : undefined);
               }
@@ -2281,7 +3731,7 @@ window.__ModuleLoader__.load({
             document.removeEventListener('visibilitychange', onVisibility);
           }
         };
-      }, [sessionId, reportStatus]);
+      }, [sessionId]);
 
       const localeId = typeof getLocaleId === 'function' ? getLocaleId() : undefined;
       const workspace = snapshot !== null && isRecord(snapshot.workspace) ? snapshot.workspace : null;
@@ -2292,8 +3742,173 @@ window.__ModuleLoader__.load({
       const workspacePath = workspace !== null ? nonEmptyString(workspace.path) : '';
       const busy = action !== null;
 
+      const pressureInfo = observer !== null ? pickPressure(observer) : null;
+      const threshold = resolveThreshold(observer && observer.config ? observer.config.pressureThreshold : undefined);
+      const highPressure = Boolean(observer && (observer.handoffRecommended === true
+        || (pressureInfo !== null && pressureInfo.fromCurrent === true && pressureInfo.ratioRaw >= threshold)));
+      const baselineEmpty = isBaselineEmpty(observer);
+      const sessionInfo = observer !== null && isRecord(observer.session) ? observer.session : null;
+      const sessionIsNew = Boolean(sessionInfo && sessionInfo.isNewConversation === true);
+      const injectionPending = Boolean(sessionInfo && sessionInfo.injectionPending === true);
+      const hasBriefing = Boolean(observer
+        && observer.baselineReady === true
+        && (nonEmptyString(observer.understanding) !== '' || nonEmptyString(observer.handoff) !== ''));
+      const canInject = Boolean(sessionInfo && sessionInfo.isLive !== false && hasBriefing);
+      const autoHandoff = observer !== null && isRecord(observer.config) && typeof observer.config.autoHandoff === 'boolean'
+        ? observer.config.autoHandoff
+        : null;
+      const autoReady = Boolean(sessionInfo && sessionInfo.autoHandoffReady === true);
+      let canStartNew = false;
+      if (enabled) {
+        try {
+          canStartNew = typeof canStartNewConversation === 'function' && canStartNewConversation() === true;
+        } catch (error) {
+          canStartNew = false;
+        }
+      }
+      const snapshotEdit = observer !== null && isRecord(observer.snapshotEdit) ? observer.snapshotEdit : null;
+      const editedFields = snapshotEdit !== null && Array.isArray(snapshotEdit.fields) ? snapshotEdit.fields : [];
+      const hasSnapshotOverrides = snapshotEdit !== null && snapshotEdit.edited === true;
+      const scopeInfo = normalizeScopeView(observer);
+      const scope = scopeInfo.scope;
+      const scopeConversations = scopeInfo.conversations;
+      const scopeExcludedIds = scopeInfo.excluded;
+      let currentSessionExcluded = false;
+      if (sessionInfo !== null && typeof sessionInfo.scopeIncluded === 'boolean') {
+        currentSessionExcluded = sessionInfo.scopeIncluded === false;
+      } else if (typeof sessionId === 'string' && sessionId !== '') {
+        currentSessionExcluded = scopeExcludedIds.indexOf(sessionId) !== -1;
+      }
+      // Excluded conversations keep the shared snapshot, inline fixes and
+      // manual injection, but no pressure/high-pressure or new-conversation prompts.
+      const pressureUiEnabled = !currentSessionExcluded;
+      const canRevise = enabled && observer !== null && observer.baselineReady === true;
+      // In a new conversation the observer is already ready to hand off on
+      // the first message; never recommend starting yet another conversation.
+      const showNewConversation = enabled && highPressure && canStartNew && !sessionIsNew && hasBriefing && pressureUiEnabled;
+      const showReadyBanner = enabled && sessionIsNew && autoReady && pressureUiEnabled;
+
+      const revisionField = revisionTarget === null ? null : revisionTarget.field;
+      const revisionIndex = revisionTarget === null || revisionTarget.index === undefined ? null : revisionTarget.index;
+      const revisionActive = canRevise && revisionTarget !== null;
+      // Single "改这里 / Fix this" mode: the footer button reveals one pick action
+      // per editable spot (CSS-gated by `data-po-selecting`), then a pick opens the
+      // inline composer at that spot. No scattered edit buttons in normal view.
+      const selectingActive = canRevise && revisionSelecting && !revisionActive;
+      const fixModeActive = revisionActive || selectingActive;
+      const revisionInAdvice = revisionActive && ADVICE_SNAPSHOT_FIELDS.indexOf(revisionField) !== -1;
+      const revisionError = actionError !== null && actionErrorContext === 'revision' && revisionActive
+        ? actionError
+        : null;
+      const revisionErrorText = revisionError === null ? '' : t('errorAction', { message: formatErrorCopy(t, revisionError) });
+      const revisionFormErrorText = revisionFormError === null ? '' : formatRevisionError(t, revisionFormError);
+
+      const resetIndicatorMounted = enabled && workspace !== null && observer !== null && hasSnapshotOverrides;
+      const settingsAvailable = enabled && workspace !== null && observer !== null;
+      const scopeSectionMounted = settingsAvailable && scope !== null;
+      const excludedNoticeMounted = enabled && currentSessionExcluded && workspace !== null && observer !== null;
+      const actionErrorInline = actionError !== null && (
+        (actionErrorContext === 'revision' && revisionActive)
+        || (actionErrorContext === 'snapshot-reset' && resetIndicatorMounted)
+        || (actionErrorContext === 'scope' && scopeSectionMounted)
+        || (actionErrorContext === 'scope-notice' && excludedNoticeMounted)
+      );
+      const resetError = actionError !== null && actionErrorContext === 'snapshot-reset' && resetIndicatorMounted ? actionError : null;
+      const resetErrorText = resetError === null ? '' : t('errorAction', { message: formatErrorCopy(t, resetError) });
+      const scopeError = actionError !== null && actionErrorContext === 'scope' && scopeSectionMounted ? actionError : null;
+      const scopeErrorText = scopeError === null ? '' : t('errorAction', { message: formatErrorCopy(t, scopeError) });
+      const noticeError = actionError !== null && actionErrorContext === 'scope-notice' && excludedNoticeMounted ? actionError : null;
+      const noticeErrorText = noticeError === null ? '' : t('errorAction', { message: formatErrorCopy(t, noticeError) });
+
+      const scopeIncludedCount = scopeConversations.filter((item) => scopeExcludedIds.indexOf(item.sessionId) === -1).length;
+      const scopeIneligibleCount = scopeConversations.filter((item) => (
+        typeof item.origin === 'string' && Object.hasOwn(SCOPE_ORIGIN_KEYS, item.origin)
+      )).length;
+      let scopeMeta = '';
+      if (scope !== null) {
+        scopeMeta = scopeIneligibleCount > 0
+          ? t('scopeSummaryWithIneligible', {
+            included: scopeIncludedCount,
+            total: scopeConversations.length,
+            ineligible: scopeIneligibleCount,
+          })
+          : t('scopeSummary', { included: scopeIncludedCount, total: scopeConversations.length });
+      }
+
+      // -- Focus helpers -----------------------------------------------------
+      const focusInstruction = () => {
+        const node = instructionRef.current;
+        if (node && typeof node.focus === 'function') {
+          try {
+            node.focus();
+            return true;
+          } catch (error) { /* focus is best-effort */ }
+        }
+        return false;
+      };
+
+      const restoreFocusTo = (element) => {
+        if (typeof document === 'undefined') return false;
+        if (!element || typeof element.focus !== 'function') return false;
+        if (typeof element.isConnected === 'boolean' && !element.isConnected) return false;
+        if (element.disabled === true) return false;
+        const active = document.activeElement;
+        if (active && active !== document.body && active !== document.documentElement && active !== element) return false;
+        try {
+          element.focus();
+          return true;
+        } catch (error) {
+          return false;
+        }
+      };
+
+      const focusScrollRegion = () => {
+        const node = scrollRef.current;
+        if (!node || typeof node.focus !== 'function') return false;
+        try {
+          node.focus({ preventScroll: true });
+          return true;
+        } catch (error) { /* fall through */ }
+        try {
+          node.focus();
+          return true;
+        } catch (error) {
+          return false;
+        }
+      };
+
+      const focusCurrentScopeSwitch = () => {
+        const node = currentScopeSwitchRef.current;
+        if (node && typeof node.focus === 'function') {
+          try {
+            node.focus();
+            return true;
+          } catch (error) { /* focus is best-effort */ }
+        }
+        return false;
+      };
+
+      // Scope controls are disabled while a request is in flight, so browsers
+      // drop focus. Restore it to the trigger (or the current row's switch when
+      // the trigger unmounted/became disabled) once the action settles.
+      const settleScopeFocus = (trigger, options, ok) => {
+        if (typeof document === 'undefined') return;
+        if (ok && options && options.refocusCurrent === true) {
+          if (focusCurrentScopeSwitch()) return;
+          if (revisionActive && focusInstruction()) return;
+          // The settings list may be collapsed, so the current-row switch is
+          // not mounted and the notice that held the trigger unmounted too:
+          // land on the focusable scroll region instead of dropping focus.
+          focusScrollRegion();
+          return;
+        }
+        if (restoreFocusTo(trigger)) return;
+        if (ok) focusCurrentScopeSwitch();
+      };
+
+      // -- Handlers ----------------------------------------------------------
       const onToggle = (nextEnabled) => {
-        if (busyRef.current || workspace === null) return;
+        if (busyRef.current || fixModeActive || workspace === null) return;
         const workspaceId = nonEmptyString(workspace.workspaceId);
         if (workspaceId === '') return;
         void runAction(nextEnabled ? 'enable' : 'disable', () => enableObserverRequest({
@@ -2323,38 +3938,401 @@ window.__ModuleLoader__.load({
           }
           startNewConversation(workspaceId);
         } catch (error) {
-          if (aliveRef.current) setActionError(toPoError(error));
+          if (aliveRef.current) {
+            setActionError(toPoError(error));
+            setActionErrorContext('other');
+          }
         }
       };
 
-      const pressureInfo = observer !== null ? pickPressure(observer) : null;
-      const threshold = resolveThreshold(observer && observer.config ? observer.config.pressureThreshold : undefined);
-      const highPressure = Boolean(observer && (observer.handoffRecommended === true
-        || (pressureInfo !== null && pressureInfo.fromCurrent === true && pressureInfo.ratioRaw >= threshold)));
-      const baselineEmpty = isBaselineEmpty(observer);
-      const sessionInfo = observer !== null && isRecord(observer.session) ? observer.session : null;
-      const sessionIsNew = Boolean(sessionInfo && sessionInfo.isNewConversation === true);
-      const injectionPending = Boolean(sessionInfo && sessionInfo.injectionPending === true);
-      const hasBriefing = Boolean(observer
-        && observer.baselineReady === true
-        && (nonEmptyString(observer.understanding) !== '' || nonEmptyString(observer.handoff) !== ''));
-      const canInject = Boolean(sessionInfo && sessionInfo.isLive !== false && hasBriefing);
-      const autoHandoff = observer !== null && isRecord(observer.config) && typeof observer.config.autoHandoff === 'boolean'
-        ? observer.config.autoHandoff
-        : null;
-      const autoReady = Boolean(sessionInfo && sessionInfo.autoHandoffReady === true);
-      let canStartNew = false;
-      if (enabled) {
-        try {
-          canStartNew = typeof canStartNewConversation === 'function' && canStartNewConversation() === true;
-        } catch (error) {
-          canStartNew = false;
+      const closeRevision = (options) => {
+        const opts = options || {};
+        if (opts.restoreFocus !== false) refocusOnCloseRef.current = true;
+        setRevisionTarget(null);
+        setRevisionSelecting(false);
+        setRevisionInstruction('');
+        setRevisionFormError(null);
+        setResetArmed(false);
+        if (opts.clearError !== false) {
+          setActionError(null);
+          setActionErrorContext(null);
         }
-      }
-      // In a new conversation the observer is already ready to hand off on
-      // the first message; never recommend starting yet another conversation.
-      const showNewConversation = enabled && highPressure && canStartNew && !sessionIsNew && hasBriefing;
-      const showReadyBanner = enabled && sessionIsNew && autoReady;
+      };
+
+      const openRevision = (field, index, event) => {
+        if (busyRef.current || !canRevise || observer === null) return;
+        if (typeof field !== 'string' || REVISION_UI_TARGET_FIELDS.indexOf(field) === -1) return;
+        const nextField = field;
+        let nextIndex = Number.isInteger(index) && index >= 0 ? index : null;
+        if (SNAPSHOT_LIST_FIELDS.indexOf(nextField) === -1) nextIndex = null;
+        else if (nextIndex !== null && !revisionTargetIsValid(observer, nextField, nextIndex)) return;
+        // When a spot was chosen from the one-button pick mode, the pick button
+        // unmounts while the composer is open: return focus to the footer trigger.
+        const fromPickMode = revisionSelecting;
+        setRevisionSelecting(false);
+        const trigger = fromPickMode
+          ? fixButtonRef.current
+          : (event && event.currentTarget ? event.currentTarget : null);
+        if (trigger !== null) revisionReturnRef.current = trigger;
+        const same = revisionTarget !== null && revisionTarget.field === nextField && revisionTarget.index === nextIndex;
+        if (!same) {
+          setRevisionInstruction('');
+          setRevisionFormError(null);
+        }
+        setResetArmed(false);
+        setRevisionTarget({ field: nextField, index: nextIndex });
+        setActionError(null);
+        setActionErrorContext(null);
+        setStatusNotice(null);
+        if (ADVICE_SNAPSHOT_FIELDS.indexOf(nextField) !== -1) setAdviceOpen(true);
+        if (same && revisionActive) {
+          // Already open on this spot: keep the draft and just refocus it.
+          focusInstruction();
+        }
+      };
+
+      const onRevisionInstructionChange = (value) => {
+        setRevisionInstruction(typeof value === 'string' ? value : '');
+        if (revisionFormError !== null) setRevisionFormError(null);
+        if (revisionError !== null) {
+          setActionError(null);
+          setActionErrorContext(null);
+        }
+      };
+
+      const cancelRevision = () => {
+        if (busyRef.current) return;
+        setStatusNotice(null);
+        closeRevision({ restoreFocus: true, clearError: true });
+      };
+
+      const focusFirstPick = () => {
+        if (typeof document === 'undefined' || typeof document.querySelector !== 'function') return;
+        const node = document.querySelector('[data-po-panel][data-po-selecting="true"] .po-revise-btn');
+        if (node && typeof node.focus === 'function') {
+          try { node.focus({ preventScroll: true }); } catch (error) {
+            try { node.focus(); } catch (focusError) { /* focus is best-effort */ }
+          }
+        }
+      };
+
+      const restoreFixButtonFocus = () => {
+        setTimeout(() => {
+          if (aliveRef.current) restoreFocusTo(fixButtonRef.current);
+        }, 0);
+      };
+
+      const enterFixMode = () => {
+        setStatusNotice(null);
+        setRevisionFormError(null);
+        setActionError(null);
+        setActionErrorContext(null);
+        setRevisionSelecting(true);
+        setTimeout(() => { if (aliveRef.current) focusFirstPick(); }, 0);
+      };
+
+      const cancelFixMode = () => {
+        if (busyRef.current) return;
+        setRevisionSelecting(false);
+        restoreFixButtonFocus();
+      };
+
+      const toggleFixMode = () => {
+        if (busyRef.current || !canRevise || baselineEmpty) return;
+        if (revisionActive) {
+          closeRevision({ restoreFocus: false, clearError: true });
+          enterFixMode();
+          return;
+        }
+        if (revisionSelecting) {
+          cancelFixMode();
+          return;
+        }
+        enterFixMode();
+      };
+
+      const submitRevision = (event) => {
+        if (event && typeof event.preventDefault === 'function') event.preventDefault();
+        if (busyRef.current || !revisionActive || revisionTarget === null || observer === null) return;
+        const field = revisionTarget.field;
+        const index = revisionTarget.index === undefined ? null : revisionTarget.index;
+        if (index !== null && !revisionTargetIsValid(observer, field, index)) {
+          setRevisionFormError({ key: 'revisionTargetMissing' });
+          setActionError(null);
+          setActionErrorContext(null);
+          return;
+        }
+        const target = revisionTargetOf(field, index);
+        const instruction = revisionInstruction.trim();
+        if (instruction === '') {
+          setRevisionFormError({ key: 'revisionEmptyInstruction' });
+          setActionError(null);
+          setActionErrorContext(null);
+          return;
+        }
+        if (instruction.length > REVISION_INSTRUCTION_MAX) {
+          setRevisionFormError({ key: 'revisionInstructionTooLong', max: REVISION_INSTRUCTION_MAX });
+          setActionError(null);
+          setActionErrorContext(null);
+          return;
+        }
+        setRevisionFormError(null);
+        setResetArmed(false);
+        const workspaceId = workspace !== null ? nonEmptyString(workspace.workspaceId) : '';
+        const location = formatRevisionLocation(t, field, index);
+        void (async () => {
+          const ok = await runAction('revise', () => reviseSnapshotRequest({
+            sessionId,
+            workspaceId,
+            target,
+            instruction,
+          }));
+          if (!ok || !aliveRef.current) return;
+          setStatusNotice({ key: 'revisionSuccess', params: { location } });
+          closeRevision({ restoreFocus: true, clearError: false });
+        })();
+      };
+
+      const resetSnapshot = () => {
+        if (busyRef.current || !hasSnapshotOverrides || fixModeActive) return;
+        if (!resetArmed) {
+          setRevisionFormError(null);
+          setActionError(null);
+          setActionErrorContext(null);
+          setResetArmed(true);
+          return;
+        }
+        setResetArmed(false);
+        const workspaceId = workspace !== null ? nonEmptyString(workspace.workspaceId) : '';
+        const trigger = typeof document !== 'undefined' ? document.activeElement : null;
+        void (async () => {
+          const ok = await runAction('reset-snapshot', () => resetSnapshotRequest({ sessionId, workspaceId }));
+          if (!aliveRef.current) return;
+          setResetArmed(false);
+          if (ok) {
+            setStatusNotice({ key: 'snapshotResetNotice' });
+            if (typeof document !== 'undefined') {
+              // The indicator unmounts on success; move focus somewhere stable.
+              setTimeout(() => {
+                if (!aliveRef.current) return;
+                if (restoreFocusTo(trigger)) return;
+                const active = document.activeElement;
+                if (!active || active === document.body || active === document.documentElement) focusScrollRegion();
+              }, 0);
+            }
+          }
+        })();
+      };
+
+      const applyScopeExcluded = (nextIds, options) => {
+        if (busyRef.current || workspace === null) return;
+        const workspaceId = nonEmptyString(workspace.workspaceId);
+        const session = typeof sessionId === 'string' ? sessionId : '';
+        if (workspaceId === '' && session === '') return;
+        const next = [];
+        if (Array.isArray(nextIds)) {
+          for (const raw of nextIds) {
+            if (typeof raw !== 'string') continue;
+            const id = raw.trim();
+            if (id !== '' && next.indexOf(id) === -1) next.push(id);
+          }
+        }
+        const kind = options && options.kind === 'scope-notice' ? 'scope-notice' : 'scope';
+        const trigger = typeof document !== 'undefined' ? document.activeElement : null;
+        const task = runAction(kind, () => updateScopeRequest({
+          sessionId: session,
+          workspaceId,
+          excludedSessionIds: next,
+        }));
+        if (typeof document !== 'undefined') {
+          void task.then((ok) => {
+            // Defer past React's commit so re-enabled controls can take focus.
+            setTimeout(() => {
+              if (!aliveRef.current) return;
+              settleScopeFocus(trigger, options, ok);
+            }, 0);
+          });
+        }
+      };
+
+      const toggleScope = (id, nextIncluded) => {
+        if (busyRef.current || typeof id !== 'string' || id === '') return;
+        if (nextIncluded) {
+          applyScopeExcluded(scopeExcludedIds.filter((existing) => existing !== id));
+          return;
+        }
+        if (scopeExcludedIds.indexOf(id) !== -1) return;
+        applyScopeExcluded([...scopeExcludedIds, id]);
+      };
+
+      const includeAllScope = () => {
+        if (busyRef.current) return;
+        applyScopeExcluded([]);
+      };
+
+      const onlyCurrentScope = () => {
+        if (busyRef.current || typeof sessionId !== 'string' || sessionId === '') return;
+        applyScopeExcluded(scopeConversations.map((item) => item.sessionId).filter((id) => id !== sessionId));
+      };
+
+      const reincludeCurrentScope = () => {
+        if (busyRef.current || typeof sessionId !== 'string' || sessionId === '') return;
+        applyScopeExcluded(scopeExcludedIds.filter((id) => id !== sessionId), { refocusCurrent: true });
+      };
+
+      const reincludeFromNotice = () => {
+        if (busyRef.current || typeof sessionId !== 'string' || sessionId === '') return;
+        applyScopeExcluded(scopeExcludedIds.filter((id) => id !== sessionId), { refocusCurrent: true, kind: 'scope-notice' });
+      };
+
+      const dismissActionError = () => {
+        const wasRevisionError = actionErrorContext === 'revision' && revisionActive;
+        setActionError(null);
+        setActionErrorContext(null);
+        if (wasRevisionError) {
+          // The dismiss button unmounts; put focus back in the composer.
+          setTimeout(() => {
+            if (aliveRef.current && revisionActive) focusInstruction();
+          }, 0);
+        }
+      };
+
+      const onToggleSettings = () => {
+        setSettingsOpen((value) => !value);
+      };
+
+      const onToggleAdvice = () => {
+        if (revisionInAdvice) return;
+        setAdviceOpen((value) => !value);
+      };
+
+      // -- Effects tied to the inline composer ------------------------------
+      // Opening (or switching) a spot focuses its textarea; closing returns
+      // focus to the trigger that opened it, falling back to the scroll region
+      // when the trigger no longer exists.
+      useEffect(() => {
+        if (revisionActive) {
+          refocusOnCloseRef.current = false;
+          focusInstruction();
+          return;
+        }
+        if (!refocusOnCloseRef.current) return;
+        refocusOnCloseRef.current = false;
+        if (restoreFocusTo(revisionReturnRef.current)) return;
+        focusScrollRegion();
+      }, [revisionActive, revisionField, revisionIndex]);
+
+      // A background update can remove revision availability (observer disabled
+      // or baseline lost). Close the composer without clearing a pending error,
+      // so the shared top banner can still surface it.
+      useEffect(() => {
+        if (revisionTarget === null || revisionActive) return;
+        refocusOnCloseRef.current = false;
+        setRevisionTarget(null);
+        setRevisionInstruction('');
+        setRevisionFormError(null);
+        setResetArmed(false);
+      }, [revisionTarget, revisionActive]);
+
+      // Pick mode only exists while the observer is revisable; drop it if the
+      // observer is disabled, the baseline disappears, or a composer opens.
+      useEffect(() => {
+        if (!canRevise && revisionSelecting) setRevisionSelecting(false);
+        if (revisionActive && revisionSelecting) setRevisionSelecting(false);
+      }, [canRevise, revisionSelecting, revisionActive]);
+
+      // Escape leaves the one-button pick mode (the composer has its own Escape).
+      useEffect(() => {
+        if (!selectingActive) return undefined;
+        if (typeof document === 'undefined' || typeof document.addEventListener !== 'function') return undefined;
+        const onKeyDown = (event) => {
+          if (event.defaultPrevented || event.isComposing || event.keyCode === 229) return;
+          if (event.key === 'Escape' && !event.shiftKey && !event.ctrlKey && !event.altKey && !event.metaKey) {
+            event.preventDefault();
+            setRevisionSelecting(false);
+            setTimeout(() => { if (aliveRef.current) restoreFocusTo(fixButtonRef.current); }, 0);
+          }
+        };
+        document.addEventListener('keydown', onKeyDown);
+        return () => document.removeEventListener('keydown', onKeyDown);
+      }, [selectingActive]);
+
+      // Success notices are polite live-region text; fade them after a moment.
+      useEffect(() => {
+        if (statusNotice === null) return undefined;
+        const timer = setTimeout(() => {
+          if (aliveRef.current) setStatusNotice(null);
+        }, 5000);
+        return () => { clearTimeout(timer); };
+      }, [statusNotice]);
+
+      // -- Render data -------------------------------------------------------
+      const revisionApi = {
+        onOpen: canRevise ? openRevision : undefined,
+        active: revisionActive ? revisionTarget : null,
+        selecting: selectingActive,
+        busy,
+        composerId: `${panelId}-composer`,
+        composerProps: {
+          panelId,
+          composerId: `${panelId}-composer`,
+          instruction: revisionInstruction,
+          busy,
+          revising: action === 'revise',
+          errorText: revisionErrorText,
+          formErrorText: revisionFormErrorText,
+          onInstructionChange: onRevisionInstructionChange,
+          onSubmit: submitRevision,
+          onCancel: cancelRevision,
+          onDismissError: dismissActionError,
+          instructionRef,
+        },
+      };
+      const editedSet = new Set(editedFields);
+
+      const scopeHintId = `${panelId}-scope-hint`;
+      const scopeSectionProps = {
+        t,
+        conversations: scopeConversations,
+        excludedIds: scopeExcludedIds,
+        sessionId: typeof sessionId === 'string' ? sessionId : '',
+        busy,
+        errorText: scopeErrorText,
+        currentExcluded: currentSessionExcluded,
+        currentSwitchRef: currentScopeSwitchRef,
+        scopeHintId,
+        onToggle: toggleScope,
+        onIncludeAll: includeAllScope,
+        onOnlyCurrent: onlyCurrentScope,
+        onReincludeCurrent: reincludeCurrentScope,
+        onDismissError: dismissActionError,
+      };
+
+      const excludedNotice = currentSessionExcluded
+        ? h('div', { key: 'scope-excluded-notice', className: 'po-scope-notice-wrap' },
+          h('div', { className: 'po-alert po-alert-warn po-scope-notice', role: 'status' },
+            h(WarnGlyph, { size: 14, className: 'po-alert-icon' }),
+            h('div', { className: 'po-alert-body' },
+              h('strong', { className: 'po-alert-title' }, t('scopeExcludedTitle')),
+              h('span', { className: 'po-alert-text' }, t('scopeExcludedNotice'))),
+            h('button', {
+              type: 'button',
+              className: 'po-link-btn',
+              'aria-disabled': busy ? 'true' : undefined,
+              onClick: reincludeFromNotice,
+            }, t('scopeReincludeCurrent'))),
+          noticeErrorText !== ''
+            ? h('div', { className: 'po-alert po-alert-error po-scope-notice-error', role: 'alert' },
+              h(WarnGlyph, { size: 14, className: 'po-alert-icon' }),
+              h('div', { className: 'po-alert-body' }, h('span', { className: 'po-alert-text' }, noticeErrorText)),
+              h('button', {
+                type: 'button',
+                className: 'po-icon-btn',
+                'aria-label': t('actionsDismiss'),
+                onClick: dismissActionError,
+              }, h(CloseGlyph, { size: 12 })))
+            : null)
+        : null;
 
       let rootState = 'loading';
       if (snapshot !== null) {
@@ -2378,10 +4356,14 @@ window.__ModuleLoader__.load({
               type: 'button',
               role: 'switch',
               'aria-checked': enabled,
-              'aria-label': t('toggleLabel', { name: headingTitle }),
-              title: enabled ? t('toggleTurnOff') : t('toggleTurnOn'),
+              'aria-label': fixModeActive
+                ? `${t('toggleLabel', { name: headingTitle })} — ${t('toggleEditingLocked')}`
+                : t('toggleLabel', { name: headingTitle }),
+              title: fixModeActive
+                ? t('toggleEditingLocked')
+                : (enabled ? t('toggleTurnOff') : t('toggleTurnOn')),
               className: 'po-switch',
-              disabled: busy,
+              disabled: busy || fixModeActive,
               onClick: () => { onToggle(!enabled); },
             }, h('span', { className: 'po-switch-thumb', 'aria-hidden': 'true' })))
           : null);
@@ -2417,12 +4399,12 @@ window.__ModuleLoader__.load({
             onDismiss: () => { setLoadError(null); },
           }));
         }
-        if (actionError !== null) {
+        if (actionError !== null && !actionErrorInline) {
           banners.push(h(ErrorBanner, {
             key: 'action-error',
             t,
             message: t('errorAction', { message: formatErrorCopy(t, actionError) }),
-            onDismiss: () => { setActionError(null); },
+            onDismiss: dismissActionError,
           }));
         }
 
@@ -2462,6 +4444,22 @@ window.__ModuleLoader__.load({
           ];
         } else {
           const sections = [];
+          if (excludedNotice !== null) sections.push(excludedNotice);
+          if (selectingActive) {
+            sections.push(h('div', { key: 'pick-bar', className: 'po-pick-bar', role: 'status' },
+              h(EditGlyph, { size: 14, className: 'po-pick-bar-icon' }),
+              h('span', { className: 'po-pick-bar-text' }, t('revisionPickModeHint')),
+              h('button', {
+                type: 'button',
+                className: 'po-link-btn',
+                onClick: cancelFixMode,
+              }, t('revisionCancel'))));
+          }
+          if (statusNotice !== null) {
+            sections.push(h('p', { key: 'status-notice', className: 'po-status-note', role: 'status' },
+              h('span', { className: 'po-status-note-dot', 'aria-hidden': 'true' }),
+              h('span', null, t(statusNotice.key, statusNotice.params))));
+          }
           if (showReadyBanner) {
             sections.push(h('div', { key: 'handoff-ready', className: 'po-alert po-alert-ok', role: 'status' },
               h(EyeGlyph, { size: 14, className: 'po-alert-icon' }),
@@ -2475,11 +4473,13 @@ window.__ModuleLoader__.load({
             localeId,
             pressureInfo,
             threshold,
-            highPressure,
+            highPressure: highPressure && pressureUiEnabled,
+            pressureUiEnabled,
             busy,
             onRefresh,
+            editedFields,
           }));
-          if (highPressure && !sessionIsNew) {
+          if (highPressure && !sessionIsNew && pressureUiEnabled) {
             sections.push(h(PressureBanner, {
               key: 'pressure-banner',
               t,
@@ -2490,22 +4490,135 @@ window.__ModuleLoader__.load({
               autoHandoff,
             }));
           }
+          if (hasSnapshotOverrides) {
+            sections.push(h(SnapshotEditedNote, {
+              key: 'snapshot-edited',
+              t,
+              panelId,
+              snapshotEdit,
+              localeId,
+              busy,
+              revisionActive: fixModeActive,
+              resetArmed,
+              resetting: action === 'reset-snapshot',
+              errorText: resetErrorText,
+              onReset: resetSnapshot,
+              onDismissError: dismissActionError,
+            }));
+          }
+          if (canRevise && !baselineEmpty && !selectingActive) {
+            sections.push(h('p', { key: 'revise-hint', className: 'po-revise-hint' },
+              h(EditGlyph, { size: 12 }),
+              h('span', null, t('revisionHint'))));
+          }
           if (baselineEmpty) {
             sections.push(h('div', { key: 'empty-baseline', className: 'po-card po-empty-baseline' },
               h('h3', { className: 'po-section-title' }, t('panelEmptyBaselineTitle')),
               h('p', { className: 'po-state-text' }, t('panelEmptyBaselineBody')),
               h('p', { className: 'po-state-hint' }, t('panelEmptyBaselineAction'))));
           } else {
-            sections.push(h(NextStepsSection, { key: 'next-steps', t, nextSteps: observer.nextSteps }));
-            sections.push(h(KeyFilesSection, { key: 'key-files', t, keyFiles: observer.keyFiles }));
-            sections.push(h(UnderstandingSection, { key: 'understanding', t, text: observer.understanding }));
-            sections.push(h(MilestonesSection, { key: 'milestones', t, milestones: observer.milestones }));
-            sections.push(h(RisksSection, { key: 'risks', t, risks: observer.risks }));
-            sections.push(h(RecentChangesSection, { key: 'recent-changes', t, observer, localeId }));
-            sections.push(h(HandoffSection, { key: 'handoff', t, observer, localeId, sessionInfo }));
+            sections.push(h(UnderstandingSection, {
+              key: 'understanding',
+              t,
+              text: observer.understanding,
+              revision: revisionApi,
+              edited: editedSet.has('understanding'),
+            }));
+            sections.push(h(MadeSection, {
+              key: 'made',
+              t,
+              milestones: observer.milestones,
+              revision: revisionApi,
+              edited: editedSet.has('milestones'),
+            }));
+            sections.push(h(NextStepsSection, {
+              key: 'next-steps',
+              t,
+              nextSteps: observer.nextSteps,
+              revision: revisionApi,
+              edited: editedSet.has('nextSteps'),
+            }));
+            sections.push(h(RisksSection, {
+              key: 'risks',
+              t,
+              risks: observer.risks,
+              revision: revisionApi,
+              edited: editedSet.has('risks'),
+            }));
           }
-          sections.push(h(DetailsSection, { key: 'details', t, observer, localeId }));
-          sections.push(h(PrivacyNote, { key: 'privacy', t, observer }));
+          // Conversation scope is a first-class visible section: users can see
+          // and choose which conversations under the project are observed (or
+          // excluded) without opening any collapsible.
+          if (scope !== null) {
+            sections.push(typeof useSessions === 'function'
+              ? h(ScopeSectionWithTitles, { key: 'scope', ...scopeSectionProps, useSessions })
+              : h(ScopeSection, { key: 'scope', ...scopeSectionProps }));
+          }
+          if (settingsAvailable) {
+            const settingsChildren = [];
+            settingsChildren.push(h(DetailsSection, { key: 'details', t, observer, localeId }));
+            settingsChildren.push(h(PrivacyNote, { key: 'privacy', t, observer }));
+            sections.push(h(Disclosure, {
+              key: 'settings',
+              t,
+              panelId,
+              id: 'settings',
+              icon: h(SlidersGlyph, { size: 14 }),
+              title: t('sectionSettings'),
+              open: settingsOpen,
+              onToggle: onToggleSettings,
+            }, settingsChildren));
+          }
+          if (!baselineEmpty) {
+            const adviceChildren = [
+              h('p', { key: 'advice-intro', className: 'po-hint' }, t('modelAdviceHint')),
+              h(ModelAdviceSection, {
+                key: 'model-advice',
+                t,
+                advice: observer.modelAdvice,
+                revision: revisionApi,
+                edited: editedSet.has('modelAdvice'),
+              }),
+              h(KeyFilesSection, {
+                key: 'key-files',
+                t,
+                keyFiles: observer.keyFiles,
+                revision: revisionApi,
+                edited: editedSet.has('keyFiles'),
+              }),
+              h(HandoffSection, {
+                key: 'handoff',
+                t,
+                observer,
+                localeId,
+                sessionInfo,
+                scopeExcluded: currentSessionExcluded,
+                revision: revisionApi,
+                edited: editedSet.has('handoff'),
+              }),
+              h(RecentChangesSection, {
+                key: 'recent-changes',
+                t,
+                observer,
+                localeId,
+                revision: revisionApi,
+                edited: editedSet.has('changeSummary'),
+              }),
+            ];
+            sections.push(h(Disclosure, {
+              key: 'advice',
+              t,
+              panelId,
+              id: 'advice',
+              icon: h(AdviceGlyph, { size: 14 }),
+              title: t('sectionModelAdvice'),
+              headTitle: t('modelAdviceHint'),
+              open: adviceOpen,
+              locked: revisionInAdvice,
+              lockedHint: t('toggleEditingLocked'),
+              onToggle: onToggleAdvice,
+            }, adviceChildren));
+          }
           scrollChildren = [...banners, ...sections];
           footer = h('footer', { className: 'po-footer' },
             showNewConversation
@@ -2533,13 +4646,25 @@ window.__ModuleLoader__.load({
               }, h(InjectGlyph, { size: 14 }),
               action === 'inject'
                 ? t('actionsInjecting')
-                : (injectionPending ? t('actionsInjectPending') : t('actionsInject')))));
+                : (injectionPending ? t('actionsInjectPending') : t('actionsInject'))),
+              canRevise && !baselineEmpty
+                ? h('button', {
+                  type: 'button',
+                  ref: fixButtonRef,
+                  className: 'po-btn po-btn-secondary',
+                  disabled: busy,
+                  'aria-pressed': selectingActive ? 'true' : 'false',
+                  title: selectingActive ? t('revisionCancel') : t('revisionPickModeHint'),
+                  onClick: toggleFixMode,
+                }, h(EditGlyph, { size: 14 }), selectingActive ? t('revisionCancel') : t('revisionEditItem'))
+                : null));
         }
       }
 
       const rootProps = {
         className: 'po-panel',
         'data-po-panel': '',
+        'data-po-selecting': selectingActive ? 'true' : undefined,
         'data-po-state': rootState,
         'data-po-status': observer !== null && typeof observer.status === 'string' ? normalizeStatus(observer.status) : undefined,
         'aria-label': t('panelAria'),
@@ -2552,6 +4677,7 @@ window.__ModuleLoader__.load({
         header,
         h('div', {
           className: `po-scroll${centered ? ' po-scroll-centered' : ''}`,
+          ref: scrollRef,
           tabIndex: 0,
           role: 'region',
           'aria-label': t('panelScrollAria'),

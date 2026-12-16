@@ -15,7 +15,7 @@ export const PACKAGE_NAME = 'dsh-project-observer'
 export const PLUGIN_ROW_ID = 'project-observer'
 
 /** Version of the authenticated Host <-> Browser state/action contract. */
-export const WIRE_API_VERSION = 1
+export const WIRE_API_VERSION = 2
 
 /** Host-only session projection key and fold version. */
 export const PROJECTION_KEY = 'project-observer'

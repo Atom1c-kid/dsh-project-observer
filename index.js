@@ -17,6 +17,9 @@ const STATE_PATH = '/api/project-observer.state'
 const ENABLE_PATH = '/api/project-observer.enable'
 const REFRESH_PATH = '/api/project-observer.refresh'
 const INJECT_PATH = '/api/project-observer.inject'
+const SNAPSHOT_PATH = '/api/project-observer.snapshot'
+const SCOPE_PATH = '/api/project-observer.scope'
+const REVISE_PATH = '/api/project-observer.revise'
 
 function json(body, status = 200) {
   return Response.json(body, { status, headers: { 'cache-control': 'no-store' } })
@@ -110,6 +113,68 @@ function handleInject(engine) {
 }
 
 /**
+ * Manual snapshot save/reset. The engine validates the full snapshot and
+ * grounds cited paths against the in-memory artifact index only; it never
+ * calls the model or rescans files.
+ */
+function handleSnapshot(engine) {
+  return async (request) => {
+    try {
+      const body = await readJsonBody(request)
+      const state = engine.applySnapshot({
+        workspaceId: body.workspaceId,
+        sessionId: body.sessionId,
+        reset: body.reset,
+        snapshot: body.snapshot,
+        original: body.original,
+      })
+      return json(state)
+    } catch (error) {
+      return failure(error)
+    }
+  }
+}
+
+/** Replace which conversations under the workspace are in observation scope. */
+function handleScope(engine) {
+  return async (request) => {
+    try {
+      const body = await readJsonBody(request)
+      const state = engine.setScope({
+        workspaceId: body.workspaceId,
+        sessionId: body.sessionId,
+        excludedSessionIds: body.excludedSessionIds,
+      })
+      return json(state)
+    } catch (error) {
+      return failure(error)
+    }
+  }
+}
+
+/**
+ * Revise one snapshot location from a short user instruction. The engine runs
+ * one small isolated model call over the selected location only; it never
+ * scans files or calls the full observation pass.
+ */
+function handleRevise(engine) {
+  return async (request) => {
+    try {
+      const body = await readJsonBody(request)
+      const state = await engine.reviseSnapshot({
+        workspaceId: body.workspaceId,
+        sessionId: body.sessionId,
+        target: body.target,
+        instruction: body.instruction,
+      })
+      return json(state)
+    } catch (error) {
+      return failure(error)
+    }
+  }
+}
+
+/**
  * Mount the Project Observer Host plugin.
  * @param {import('@deepseek-ai/cordis').Context} ctx Host plugin context.
  * @param {unknown} config Loader row config.
@@ -125,6 +190,9 @@ export async function apply(ctx, config) {
       setEnabled: options => engine.setEnabled(options),
       refresh: options => engine.refresh(options),
       injectNow: options => engine.injectNow(options),
+      applySnapshot: options => engine.applySnapshot(options),
+      setScope: options => engine.setScope(options),
+      reviseSnapshot: options => engine.reviseSnapshot(options),
     })
   }
 
@@ -168,6 +236,24 @@ export async function apply(ctx, config) {
     methods: ['POST'],
     requestBody: 'buffered',
     fetch: handleInject(engine),
+  })
+  registerFetchRoute(ctx, {
+    path: SNAPSHOT_PATH,
+    methods: ['POST'],
+    requestBody: 'buffered',
+    fetch: handleSnapshot(engine),
+  })
+  registerFetchRoute(ctx, {
+    path: SCOPE_PATH,
+    methods: ['POST'],
+    requestBody: 'buffered',
+    fetch: handleScope(engine),
+  })
+  registerFetchRoute(ctx, {
+    path: REVISE_PATH,
+    methods: ['POST'],
+    requestBody: 'buffered',
+    fetch: handleRevise(engine),
   })
 
   engine.start()

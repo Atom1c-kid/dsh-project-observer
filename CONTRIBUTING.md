@@ -30,14 +30,16 @@ rather than here.
 | Path | Purpose |
 | --- | --- |
 | `index.js` | Host entry: service injection, listeners, authenticated routes, lifecycle. |
-| `src/observer.js` | Observer engine: memory, scanning, model observation, pressure, handoff injection, routes. |
+| `src/observer.js` | Observer engine: memory, scanning, model observation, targeted revision, snapshot override merge/persistence (including `modelAdvice`), conversation scope, pressure, handoff injection, routes. |
 | `src/dsh-bridge.js` | DSH Host seam access (the main adaptation point for DSH upgrades). |
 | `src/contract.js` | Single source of truth for package/plugin identifiers and version constants. |
+| `src/snapshot.js` | Dependency-free pure module for editable snapshot fields/limits (including `modelAdvice`), normalization, override merge, three-way override computation, re-grounding, and edit-view metadata. |
+| `src/revision.js` | Inline-revision target/instruction validation, revision prompt construction (`modelAdvice` technical guidance/path index), response parsing, and value normalization/grounding. |
 | `src/scanner.js` | Workspace artifact scanner, exclusions, change detection, excerpts. |
-| `src/prompt.js` | Observation prompt construction, budgets, response normalization, path grounding. |
-| `src/handoff.js` | Handoff snapshot message construction and recognition. |
+| `src/prompt.js` | Visual, outcome-oriented observation prompt construction, phase labels, previous-notes labels, budgets, response normalization, path grounding. |
+| `src/handoff.js` | Handoff snapshot message construction and recognition (visual outcomes, model suggestions, labels). |
 | `src/config.js`, `src/util.js` | Config validation/clamping and shared helpers. |
-| `client.js` | Browser half: Module Loader factory, sidebar tab/panel, opt-in modal, auto-open, locales. |
+| `client.js` | Browser half: Module Loader factory, simplified outcome-first panel, single-button pick-mode inline revision, visible observed-conversation scope section, bottom collapsibles (details & privacy, model suggestions), opt-in modal, auto-open, locales. |
 | `cordis.patch.yml` | Bundle patch inserting the `project-observer` row with default config. |
 | `locale/en.json`, `locale/zh.json` | Plugin Manager metadata shown before activation; `meta.detail` points to the localized detail document. |
 | `icon.svg` | Bundle/row icon. |
@@ -105,14 +107,38 @@ profile and exercise it:
    metadata, localized detail illustration, and icon render in both English
    and Chinese.
 3. Smoke-test the opt-in prompt, right-sidebar panel, manual actions, and the
-   new-conversation handoff. Use a throwaway DSH profile and a temporary
-   workspace with synthetic files; do not point it at a real project containing
-   secrets.
+   new-conversation handoff. Check that the normal view has exactly one footer
+   **改这里 / Fix this** toggle and no per-spot edit buttons, that overview metrics
+   (大概做到哪了 / 现在在哪个阶段 / 观测者有多确定) and context pressure are read-only
+   with no edit actions, and that the overview/revision hints explain the automatic
+   re-estimation. Exercise pick mode: click the footer **改这里 / Fix this** — a
+   pick hint bar with Cancel appears, the footer button becomes **取消 / Cancel**,
+   the header switch locks, the first pick action gets focus, and editable spots
+   show **选这里 / Pick this**; press Escape once to confirm it cancels and returns
+   focus to the footer trigger. Then enter pick mode again and pick 总体判断, a
+   section and a single item of 已经做出来的 / 接下来会看到什么 / 还需要留意, a
+   `模型建议` item, and the low-clutter section-level actions for key files,
+   handoff, and change summary; describe the fix naturally (for example "总体判断
+   不对，现在其实刚起步" or "这条应该写成：做出一个能播放的 30 秒短片"), check that
+   only that spot changes, errors stay inline and keep the text for retry, and that
+   cancelling/success returns focus to the footer **改这里** trigger, then reset
+   overrides. After correcting 总体判断 or an outcome/risk item, verify the read-only
+   overview metrics update automatically (and that a failed recompute would not
+   discard the edit). Check the visible **观测对话范围 / Observed conversations**
+   section after 还需要留意 (no disclosure needed; inline excluded hint and inline
+   scope errors), toggle conversations there, and verify that an excluded
+   conversation does not trigger scans, pressure, or auto-handoff while manual
+   injection still works. Confirm the bottom collapsibles are **观测信息与隐私**
+   (observer details + privacy note, default collapsed) and **模型建议** last, and
+   that an empty-baseline or stale state shows no dead pick actions and no footer
+   改这里 toggle. Use a throwaway DSH profile and a temporary workspace with
+   synthetic files; do not point it at a real project containing secrets.
 4. Check the state audit and privacy behavior: only
    `$DSH_HOME/state/project-observer/state.json` should be created, with
-   directory mode `0700` and file mode `0600`; no raw excerpts or chat content
-   should appear in it, and no user/chat/tool content should reach observer
-   prompts. Delete the state file or use a disposable profile afterwards.
+   directory mode `0700` and file mode `0600`; no raw excerpts, composer text,
+   or chat content should appear in it, and no user/chat/tool content should
+   reach observer prompts or revision requests. Delete the state file or use a
+   disposable profile afterwards.
 
 ### Documentation site and Plugin Manager details
 
@@ -173,11 +199,11 @@ build step, external fonts, analytics, or third-party scripts.
 | Right-sidebar tab kind / guide entry id | `project-observer` |
 | Client locale namespace | `projectObserver` |
 | Opt-in overlay id | `project-observer.opt-in` |
-| Host routes | `/api/project-observer.state`, `.enable`, `.refresh`, `.inject` |
+| Host routes | `/api/project-observer.state`, `.enable`, `.refresh`, `.inject`, `.revise`, `.snapshot`, `.scope` |
 | Session projection key | `project-observer` |
 | Handoff source kind | `project-observer` |
 | State file | `$DSH_HOME/state/project-observer/state.json` (`state/project-observer/state.json`) |
-| Wire API / projection fold | `1` / `1` |
+| Wire API / projection fold | `2` / `1` |
 | Tested DSH / `engines.dsh` | `0.3.0-rc.2` / `^0.3.0-rc.2` |
 
 When an identifier or version changes, update `src/contract.js`,
@@ -197,6 +223,65 @@ placeholder identifiers, or deprecated product strings behind.
   files only. Parse observer output as data; never `eval`, execute, or import it.
 - **Validate every model-cited path** against the current workspace artifact
   index; drop absolute, traversal, invented, or missing paths.
+- **Inline revision is small, bounded, and grounded.** `POST
+  api/project-observer.revise` makes one small revision model call whose input is
+  limited to the selected spot's current content, the user's own words (≤600
+  characters), the bounded workspace header, and — for path-bearing spots
+  (`milestones`, `nextSteps`, `keyFiles`, `modelAdvice`) — a bounded relative-path
+  index (paths only). It must never scan the workspace, read files, or pass other
+  snapshot fields (including `modelAdvice` when it is not the target), previous
+  notes beyond the selected spot, changed-file lists, chat content, or scope
+  metadata. Validate the replacement's shape/limits and ground paths against the
+  existing index; reject the whole revision atomically on error; persist overrides
+  separately from the observer base; re-ground after new observations; keep
+  overrides authoritative for the effective snapshot in the view, prompts, and
+  handoff. What the user writes is not stored in state.
+- **Built-in metric recompute after judgment/outcome corrections.** When the
+  target is `understanding`, `milestones`, `nextSteps`, or `risks`, after applying
+  the revision the Host runs one additional small, isolated inference and
+  re-derives `progress`/`phase`/`confidence` from the updated effective snapshot
+  and the user's words. Its input is only: bounded workspace header; effective
+  user-facing judgment/outcome fields (总体判断, completed outcome titles/statuses,
+  upcoming outcome titles, risks); current metrics; latest instruction — no file
+  contents/excerpts, **no artifact path index**, no
+  `keyFiles`/`modelAdvice`/`handoff`/`changeSummary`, no chat, no scope metadata.
+  Output `{progress, phase, confidence}` is normalized tolerantly (numeric
+  progress strings, confidence synonyms, missing fields keep current values);
+  recalculated metrics are written to `observerBase` (never as persistent
+  overrides) and any stale overrides for those three fields are cleared
+  (`snapshotEdit.fields` does not gain them). It is best-effort: failure logs a
+  warning and the revision still returns 200/StateView with metrics unchanged.
+  It is not triggered for `modelAdvice`/`keyFiles`/`handoff`/`changeSummary`
+  revisions, revisions of `progress`/`phase`/`confidence` themselves, or direct
+  snapshot saves. It adds no new route, field, or configuration key (Wire stays
+  2). Recompute applies to fresh state after its await: the target revision and
+  all other overrides stay untouched, while stale metric overrides are removed.
+  The panel never exposes edits for
+  `progress`/`phase`/`confidence` or pressure; they are read-only and hint that
+  they are automatically re-inferred.
+- **Keep the two presentation layers separate.** Main fields (`understanding`
+  = 总体判断 / Overall judgment, `phase`, `progress`, `confidence`, `milestones`,
+  `nextSteps`, `risks`, `handoff`, `changeSummary`) stay visual, concrete, and
+  low-technical-depth and are labelled with the mapping in `CONTRACT.md`;
+  technical/professional depth goes in `modelAdvice` (plus `keyFiles`/handoff) and
+  is shown only in the bottom `模型建议` area and handoff. `modelAdvice` is
+  editable like other fields, is path-bearing, defaults to `[]` for older state,
+  and appears in `snapshotEdit.fields` when overridden.
+- **Direct full-snapshot writes stay local.** `POST api/project-observer.snapshot`
+  validates complete snapshots (including `modelAdvice`) against the in-memory
+  index with no model call, scan, or file read, and never triggers the metric
+  recompute; the panel uses it only for `{ reset: true }`, which clears
+  overrides/`snapshotEditedAt` without touching pending recommendations or scope.
+- **Conversation scope is metadata-only.** Use only session IDs, timestamps,
+  validated `origin`, seeded flag, and the exclusion list from workspace
+  metadata for scope. Filter excluded conversations out of event handling,
+  pressure, recommendations, baseline catch-up, and automatic handoff; still
+  record the plugin's own committed handoff message and keep manual injection
+  available. Sessions with `header.origin` (`side`/`subagent`/`rewind`) are
+  skipped independently of scope and never auto-trigger observation or
+  automatic handoff. Snapshot `reset: true` clears only overrides and
+  `snapshotEditedAt`, not a pending recommendation or scope. Never read message
+  content or titles from the Host for scope.
 - **Bound all work**: file count, depth, file size, excerpt size, prompt length,
   list lengths, and state document size. Preserve the closing JSON instruction
   under prompt truncation.
@@ -207,10 +292,13 @@ placeholder identifiers, or deprecated product strings behind.
   file mode `0600`, debounced persistence. Keep the local state file readable
   and self-contained; log failures without dumping workspace content.
 - **No outbound network calls** from plugin code other than the DSH-configured
-  model request through `ctx.llm` (centralized in `src/dsh-bridge.js`). Do not
-  introduce fetch/HTTP calls, telemetry, or update checks.
+  model requests through `ctx.llm` (observation, inline revision, and the
+  best-effort metric recompute after judgment/outcome corrections, centralized
+  in `src/dsh-bridge.js`). Do not introduce fetch/HTTP calls, telemetry, or
+  update checks.
 - **No secrets in logs or state.** Do not store file excerpts in state; log
-  errors without dumping workspace content or tokens.
+  errors without dumping workspace content or tokens. Text written in a 改这里
+  composer is sent to the model route and must not be persisted.
 
 ### DSH compatibility
 
@@ -254,6 +342,95 @@ placeholder identifiers, or deprecated product strings behind.
 - Keep accessibility intact: `role="switch"`/`aria-checked`, `role="dialog"` with
   focus trap/restore and Escape handling, progressbar semantics, status/alert
   regions, focusable scroll regions, and labels for icon-only controls.
+- **Simplified layout, pick mode, and inline revision rules.** The main view keeps
+  a small set of outcome-first sections (read-only overview metrics, 总体判断 /
+  Overall judgment, 已经做出来的, 接下来会看到什么, 还需要留意) and hides file/evidence
+  chips; the **观测对话范围 / Observed conversations** section renders visibly after
+  还需要留意 and before the bottom collapsibles (also for an empty baseline); the
+  bottom collapsibles (default collapsed; `aria-expanded`/`aria-controls` and
+  keyboard-reachable headers) are **观测信息与隐私 / Details & privacy** (observer
+  details + privacy note; no scope) and **模型建议 / Model suggestions** last.
+  **Edit entry is a single footer toggle:** one **改这里 / Fix this** button, shown
+  only when `canRevise && !baselineEmpty`, enters pick mode (`data-po-selecting="true"`
+  on the panel root; a pick hint bar with Cancel and `revisionPickModeHint` near the
+  top; the footer button becomes **取消 / Cancel** with `aria-pressed="true"`; the
+  header enable switch locks; the first pick action gets focus). Only in pick mode
+  are the per-spot **选这里 / Pick this** actions visible: CSS keeps
+  `.po-revise-btn` at `display: none` and switches it to `inline-flex` under
+  `[data-po-selecting='true']`; accessible names keep naming the location
+  (`改这里：{field}` / `改这里：{field} · 第 {index} 项`; en `Fix this: …`). Editable
+  spots are 总体判断 (section), 已经做出来的, 接下来会看到什么, 还需要留意, and 模型建议
+  (sections and items), plus low-clutter section-level key files, handoff, and
+  change summary. There are **no** edit actions on progress, stage, confidence,
+  pressure, scope (which keeps its own inclusion switches), details, privacy, or
+  status. Clicking a pick action exits pick mode and opens the inline composer at
+  that spot (one at a time; no dialog/card, no location/scope selectors, no preview
+  block): plain label, `maxLength = 600` textarea with natural examples and counter,
+  privacy hint, item-revision whole-list hint, **就按这个改 / Apply** and **取消 /
+  Cancel**; local validation blocks empty/over-long/stale targets; inline
+  `role="alert"` errors keep the draft with dismiss and focus handling; Escape
+  cancels pick mode or the composer; the header enable switch (and the 模型建议
+  header for a composer inside it) is locked while picking or composing; polling
+  must not clobber pick mode, the target, draft, errors, or focus;
+  unmounted-composer errors fall back to the top banner; success closes the
+  composer, updates content in place, announces `已按你的话改好：{location}` /
+  `Updated as you asked: {location}` in a polite status, and returns focus to the
+  footer trigger. Pressing the footer toggle while a composer is open closes the
+  composer and enters pick mode (fresh draft for the next pick). Picking/cancelling
+  or closing returns focus to the footer trigger; if the observer is disabled or
+  loses its baseline, pick mode ends and the composer closes. Overview metrics stay
+  read-only with a hint that they are inferred and auto-re-inferred (e.g.
+  `进度、阶段和把握是观测者自己推断的；改「总体判断」或成果后会自动重新推算，不用手动改。`
+  / `Progress, stage, and how sure the observer is are inferred by the observer;
+  correcting the overall judgment or outcomes re-estimates them automatically.`), and
+  the normal-view one-line hint uses `哪里不对？点「改这里」，再点一下觉得不对的内容，
+  然后用你自己的话告诉观测者怎么改。` / `Something off? Choose “Fix this”, click the
+  content that looks wrong, then tell the observer in your own words.` For
+  judgment/outcome targets the read-only overview metrics update automatically from
+  the returned StateView (the panel keeps the generic success notice because
+  recompute is best-effort and exposes no success flag, and explains the
+  auto-recompute in its overview and revision hints). Reset (`还原观测者版本 /
+  Reset to observer version`) lives in the manual-edit indicator under the overview
+  with a two-step confirm and the snapshot reset route; it is disabled while picking
+  or while a composer is open. Do not reintroduce a full-form editor, a separate
+  revision screen, selectors, always-visible per-spot edit buttons, old prompt-
+  revision controls, prompt-editing jargon, or edit actions on metrics/pressure/
+  scope (which keeps its inclusion switches)/details/privacy/status. The composer,
+  manual-edit indicator, and privacy copy must disclose that the user's words and
+  the selected spot's content (plus a bounded path index for path-bearing spots) go
+  to the selected model route, that resulting overrides are stored locally and later
+  sent in observer prompts/handoffs, and warn against pasting sensitive information;
+  the overview and revision hints must explain the automatic metric re-inference
+  after judgment/outcome corrections. An item revision stores a whole-field override
+  for that list; copy should say the list stays fixed until revised again or reset.
+- **Visual labels and copy.** Use the label mapping in `CONTRACT.md`: 总体判断 /
+  Overall judgment, 已经做出来的 / Already made, 接下来会看到什么 / What you'll see
+  next, 还需要留意 / Things to watch, 模型建议 / Model suggestions, 大概做到哪了 /
+  How far along, 现在在哪个阶段 / Current stage, 观测者有多确定 / How sure the
+  observer is, 观测对话范围 / Observed conversations, 观测信息与隐私 / Details &
+  privacy, 改这里 / Fix this, 选这里 / Pick this, 取消 / Cancel (pick mode), 就按这个改
+  / Apply, 已按你的话改好 / Updated as you asked, 还原观测者版本 / Reset to observer
+  version. Do not leave earlier professional-heavy labels or the superseded
+  `观测范围与设置 / Scope & settings` label in user-facing copy; wire keys
+  (`understanding`, `nextSteps`, `confidence`, `milestones`, `modelAdvice`) stay
+  unchanged. `modelAdvice` must render gracefully when absent/empty (empty note +
+  section-level pick action, visible in pick mode), and the panel must not crash on
+  older StateViews. The metrics hint and revision hint must make the observer-owned,
+  auto-recomputed nature of progress/phase/confidence clear, and pick-mode keys
+  (`revisionPickSpot`, `revisionPickModeHint`) must exist in both dictionaries.
+- Conversation scope renders in the visible **观测对话范围 / Observed conversations**
+  section (after 还需要留意, before the bottom collapsibles; also on an empty
+  baseline; hidden when the Host sends no `observer.scope`), not inside a
+  collapsible. Because it is always visible, scope errors render inline in the
+  section and only an absent/unmounted section falls back to the shared top banner.
+  It may use the optional standard `useSessions` slot prop for
+  display-only titles (separate wrapper component so rules of hooks hold) and
+  must fall back to localized short-id labels when absent. Origin
+  (`side`/`subagent`/`rewind`) rows are marked ineligible and must never imply
+  they auto-trigger observation or handoff (the switch only records the
+  exclusion list); **Only this conversation** is a one-shot exclusion of the
+  currently listed conversations. Scope changes never call the observer model
+  or trigger a refresh.
 - Keep auto-open guards: once per session, respect `autoOpen`, do not steal focus
   from an open tab, do not reopen after the user closes it, skip narrow
   viewports except the explicit post-opt-in open, and leave sessions with another
@@ -271,8 +448,12 @@ placeholder identifiers, or deprecated product strings behind.
 
 ### Contract and version changes
 
-- `WIRE_API_VERSION` (`1`): bump for incompatible `StateView`/action/route
+- `WIRE_API_VERSION` (`2`): bump for incompatible `StateView`/action/route
   changes; update `CONTRACT.md`, client request/response handling, and tests.
+  1.2.0 bumped it from `1` to `2` for the additive `snapshotEdit`/
+  `modelAdvice`/`scope`/`scopeIncluded` StateView fields, the
+  `.snapshot`/`.scope`/`.revise` POST routes, and the
+  `invalid-target`/`revision-failed` error codes.
 - `PROJECTION_VERSION` (`1`): bump when the session-projection fold or state
   shape changes; update `CONTRACT.md` and tests.
 - Identity constants in `src/contract.js` (`PACKAGE_NAME`, `PLUGIN_ROW_ID`,
@@ -289,6 +470,33 @@ placeholder identifiers, or deprecated product strings behind.
 - Add or update tests in `test/host.test.mjs` or `test/client.test.mjs` for every
   behavior change, bug fix, validation rule, and compatibility fallback; add
   contract/bridge checks to `test/compat.test.mjs` when those change.
+- Revision/UI/scope changes need Host tests for `modelAdvice`
+  schema/grounding/default/override/handoff behavior, target validation and
+  atomic rejection, the revision prompt boundary (selected spot + user's words
+  + header + path index only; `modelAdvice` kept out of non-target prompts), the
+  metric recompute (trigger only for `understanding`/`milestones`/`nextSteps`/
+  `risks`; bounded recompute input with no file contents/path index/chat/scope;
+  tolerant validation; base-metric application and stale-override clearing;
+  best-effort failure; StateView/metrics values), override
+  persistence/re-grounding, concurrent fresh-state handling, visual
+  prompt/phase/previous-notes/handoff label wording, scope filtering (including
+  recommendations and manual injection), and handoff meta-line/cap checks;
+  client tests need a stateful render harness and static markers for the
+  simplified layout, visible 观测对话范围 section (also empty baseline), bottom
+  collapsibles (观测信息与隐私 then 模型建议 last), the single footer **改这里 /
+  Fix this** toggle and pick mode (pick hint bar/Cancel, **选这里 / Pick this**
+  actions visible only in pick mode, first-pick focus, Escape/header lock, footer
+  toggle becoming Cancel, pick opens the composer and exits pick mode, focus
+  returns to the footer trigger, empty-baseline/stale/disabled states expose no
+  dead pick actions), read-only metrics with no edit actions (and
+  pressure/scope/details/status without edit actions), composer target
+  mapping/apply/validation/polling/Escape/switch lock/inline error fallback/
+  success status, automatic metric update and re-estimate hints, `总体判断 /
+  Overall judgment`, `观测对话范围 / Observed conversations`, `观测信息与隐私 /
+  Details & privacy`, `选这里 / Pick this` labels, `modelAdvice` display/edit and
+  empty fallback, absence of old card/selector labels and the old
+  `观测范围与设置 / Scope & settings` label, scope R1/R2/R3 behavior with
+  always-inline scope errors, fallbacks, and error copy.
 - Host tests run against a fake DSH context, real temporary workspaces, and a
   scripted LLM stream; they must not need DSH, a network, a browser, or the real
   `$DSH_HOME`. Use `fs.mkdtemp` and clean up in `t.after`.
@@ -337,6 +545,26 @@ placeholder identifiers, or deprecated product strings behind.
 - [ ] Host privacy boundary holds: no chat/user/tool content read or sent; only
       admitted workspace text artifacts are excerpted; secrets are not logged or
       stored; path validation and prompt budgets intact.
+- [ ] Inline revisions keep the model-call boundary (selected spot + user's
+      words + header + path index only; `modelAdvice` technical layer only when
+      targeted), validate/ground model output atomically without scanning or
+      reading files, persist overrides independently of the observer base, and
+      scope changes filter observation/handoff using metadata only with manual
+      injection still available. The metric recompute keeps its bounded input
+      (updated user-facing judgment/outcome fields + current metrics + user's words
+      only; no file contents/path index/chat/scope), writes to observer-base
+      metrics without creating metric overrides, and is best-effort. Overview
+      metrics/pressure stay read-only (no edit actions); edit entry is the single
+      footer **改这里 / Fix this** toggle with pick-mode **选这里 / Pick this**
+      actions (总体判断/已经做出来的/接下来会看到什么/还需要留意/模型建议 plus
+      section-level key-files/handoff/change-summary), and no edit actions exist on
+      metrics/pressure/scope/details/privacy/status. The visible **观测对话范围**
+      section sits after 还需要留意 and before the bottom collapsibles; the bottom
+      collapsibles are **观测信息与隐私 / Details & privacy** then **模型建议** last;
+      the inline composer, pick hint/Cancel, header lock, Escape/focus return, and
+      always-inline scope errors are intact; no full-form editor, separate revision
+      screen, selectors, always-visible per-spot edit buttons, or old
+      professional-heavy labels were reintroduced.
 - [ ] Wire/projection contract changes are versioned and documented in
       `CONTRACT.md`/`docs/COMPATIBILITY.md` and covered by tests; DSH version
       constants and `engines.dsh` stay aligned.

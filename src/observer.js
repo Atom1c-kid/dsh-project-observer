@@ -12,6 +12,7 @@ import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
 import { mkdir, rename, writeFile } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
+import { isDeepStrictEqual } from 'node:util'
 import { resolveConfig } from './config.js'
 import {
   OBSERVER_SOURCE_KIND,
@@ -36,11 +37,39 @@ import {
 } from './dsh-bridge.js'
 import { buildHandoffMessage, isObserverMessage, isObserverMessageEvent } from './handoff.js'
 import { buildObservationPrompt, emptyObservation, parseObserverResponse } from './prompt.js'
+import {
+  RECOMPUTE_REVISION_FIELDS,
+  RevisionError,
+  applyRecomputedMetrics,
+  assertRevisionIndex,
+  buildRecomputePrompt,
+  buildRevisionPrompt,
+  normalizeRevisionInstruction,
+  normalizeRevisionTarget,
+  normalizeRevisionValue,
+  parseRecomputeResponse,
+  parseRevisionResponse,
+} from './revision.js'
 import { scanWorkspace } from './scanner.js'
+import {
+  SnapshotInputError,
+  computeOverrides,
+  mergeSnapshot,
+  normalizeOriginalSnapshot,
+  normalizeSnapshotForEdit,
+  pruneOverrides,
+  sanitizeSnapshotOverrides,
+  setSnapshotOverrideField,
+  snapshotEditView,
+} from './snapshot.js'
 import { errorMessage, isRecord, text } from './util.js'
 
 const VALID_STATUS = new Set(['disabled', 'idle', 'queued', 'scanning', 'analyzing', 'error'])
 const VALID_REASON = new Set(['pressure', 'new-session', 'manual'])
+const VALID_SESSION_ORIGIN = new Set(['side', 'subagent', 'rewind'])
+const MAX_SCOPE_CONVERSATIONS = 300
+const MAX_EXCLUDED_SESSION_IDS = 1_000
+const MAX_SESSION_ID_CHARS = 128
 
 /** Structured failure carrying the code/status the HTTP layer returns. */
 export class ObserverError extends Error {
@@ -50,6 +79,94 @@ export class ObserverError extends Error {
     this.code = code
     this.status = status
   }
+}
+
+// ---- scope and recommendation helpers (pure, record-local) ------------------
+
+function normalizeTargetId(value) {
+  return typeof value === 'string' && value.trim() !== '' ? value.trim() : undefined
+}
+
+function observedExcludedIds(record) {
+  return Array.isArray(record.excludedSessionIds) ? record.excludedSessionIds : []
+}
+
+/** Whether one conversation is inside the workspace observation scope. */
+function isSessionObserved(record, sessionId) {
+  if (typeof sessionId !== 'string' || sessionId === '') return false
+  return !observedExcludedIds(record).includes(sessionId)
+}
+
+/** Whether the recorded pressure reading belongs to an in-scope conversation. */
+function pressureCounts(record) {
+  if (record.pressure === null || record.pressure === undefined) return false
+  return record.pressure.sessionId === null || record.pressure.sessionId === undefined
+    || isSessionObserved(record, record.pressure.sessionId)
+}
+
+/** Whether a pending handoff recommendation was armed by an in-scope (or source-less) conversation. */
+function recommendationActive(record) {
+  if (record.handoffRecommended !== true) return false
+  const source = record.handoffRecommendedFromSessionId
+  return source === null || source === undefined || isSessionObserved(record, source)
+}
+
+/**
+ * The conversation a handoff should attribute as the previous one.
+ *
+ * A recorded pressure reading from an excluded conversation is stale for
+ * attribution, and so is `lastSessionId` when it points at an excluded
+ * conversation. The fallback therefore requires an in-scope last observed
+ * session; otherwise no previous conversation is cited, so the injected
+ * briefing never names an out-of-scope conversation.
+ */
+function previousConversationId(record, sessionId) {
+  if (record.pressure !== null && pressureCounts(record) && record.pressure.sessionId !== sessionId) {
+    return record.pressure.sessionId
+  }
+  if (record.lastSessionId !== null
+    && isSessionObserved(record, record.lastSessionId)
+    && record.lastSessionId !== sessionId) {
+    return record.lastSessionId
+  }
+  return null
+}
+
+/** Leniently sanitize persisted excluded ids. */
+function sanitizeExcludedSessionIds(raw) {
+  if (!Array.isArray(raw)) return []
+  const out = []
+  for (const item of raw) {
+    if (typeof item !== 'string') continue
+    const id = item.trim()
+    if (id === '' || id.length > MAX_SESSION_ID_CHARS) continue
+    if (!out.includes(id)) out.push(id)
+    if (out.length >= MAX_EXCLUDED_SESSION_IDS) break
+  }
+  return out
+}
+
+/** Strictly validate a submitted exclusion list; malformed input is `bad-request`. */
+function parseExcludedSessionIds(raw) {
+  if (!Array.isArray(raw)) {
+    throw new ObserverError('bad-request', 'excludedSessionIds must be an array of session ids.', 400)
+  }
+  if (raw.length > MAX_EXCLUDED_SESSION_IDS) {
+    throw new ObserverError('bad-request', `excludedSessionIds allows at most ${MAX_EXCLUDED_SESSION_IDS} entries.`, 400)
+  }
+  const out = []
+  for (let index = 0; index < raw.length; index += 1) {
+    const item = raw[index]
+    if (typeof item !== 'string') {
+      throw new ObserverError('bad-request', `excludedSessionIds[${index}] must be a non-empty string.`, 400)
+    }
+    const id = item.trim()
+    if (id === '' || id.length > MAX_SESSION_ID_CHARS) {
+      throw new ObserverError('bad-request', `excludedSessionIds[${index}] must be a non-empty string of at most ${MAX_SESSION_ID_CHARS} characters.`, 400)
+    }
+    if (!out.includes(id)) out.push(id)
+  }
+  return out
 }
 
 function finiteOrNull(value) {
@@ -144,6 +261,17 @@ function sanitizeObserver(raw) {
     return [{ path: filePath, why: text(item.why, 160) }]
   }).slice(0, 8) : []
   const risks = Array.isArray(raw.risks) ? raw.risks.map(item => text(item, 320)).filter(Boolean).slice(0, 8) : []
+  // Bottom technical layer for the model/next agent: `{ title, detail, files }`.
+  // Older persisted state without it sanitizes to an empty list.
+  const modelAdvice = Array.isArray(raw.modelAdvice) ? raw.modelAdvice.flatMap((item) => {
+    if (!isRecord(item) || typeof item.title !== 'string') return []
+    const title = text(item.title, 120)
+    if (!title) return []
+    const files = Array.isArray(item.files)
+      ? item.files.filter(path => typeof path === 'string' && path !== '').map(path => path.slice(0, 512)).slice(0, 4)
+      : []
+    return [{ title, detail: text(item.detail, 600), files }]
+  }).slice(0, 6) : []
   return {
     understanding: text(raw.understanding, 6_000),
     phase: text(raw.phase, 100),
@@ -155,6 +283,7 @@ function sanitizeObserver(raw) {
     risks,
     handoff: text(raw.handoff, 1_400),
     changeSummary: text(raw.changeSummary, 500),
+    modelAdvice,
     generatedAt: finiteOrNull(raw.generatedAt),
     model: isRecord(raw.model)
       && typeof raw.model.provider === 'string'
@@ -245,6 +374,29 @@ function normalizeRecord(workspaceId, raw, now, indexCap = 2_000) {
   const error = enabled && status === 'error' && typeof source.error === 'string'
     ? source.error.slice(0, 1_000)
     : null
+  const artifactIndex = sanitizeIndex(source.artifactIndex, indexCap)
+  const observerBase = sanitizeObserver(source.observer)
+  let snapshotOverrides = sanitizeSnapshotOverrides(source.snapshotOverrides)
+  let snapshotEditedAt = finiteOrNull(source.snapshotEditedAt)
+  if (Object.keys(snapshotOverrides).length > 0 && Object.keys(artifactIndex).length > 0) {
+    // Re-ground stored manual edits against the persisted artifact index so a
+    // path deleted while the plugin was offline cannot stay in the snapshot.
+    snapshotOverrides = pruneOverrides(snapshotOverrides, {
+      base: observerBase,
+      index: artifactIndex,
+      workspacePath: typeof source.path === 'string' ? source.path : '',
+    })
+  }
+  if (Object.keys(snapshotOverrides).length === 0) snapshotEditedAt = null
+  else if (snapshotEditedAt === null) snapshotEditedAt = finiteOrNull(source.updatedAt) ?? finiteOrNull(source.createdAt) ?? now
+  const observer = mergeSnapshot(observerBase, snapshotOverrides)
+  const handoffRecommended = source.handoffRecommended === true
+  const handoffRecommendedFromSessionId = handoffRecommended
+    && typeof source.handoffRecommendedFromSessionId === 'string'
+    && source.handoffRecommendedFromSessionId !== ''
+    && source.handoffRecommendedFromSessionId.length <= MAX_SESSION_ID_CHARS
+    ? source.handoffRecommendedFromSessionId
+    : null
   return {
     workspaceId,
     path: typeof source.path === 'string' ? source.path : '',
@@ -261,17 +413,24 @@ function normalizeRecord(workspaceId, raw, now, indexCap = 2_000) {
     status,
     statusMessage: !settling && typeof source.statusMessage === 'string' ? source.statusMessage.slice(0, 200) : null,
     error,
-    artifactIndex: sanitizeIndex(source.artifactIndex, indexCap),
+    artifactIndex,
     scanTruncated: source.scanTruncated === true,
     fileCount: integerOr(source.fileCount, 0),
     textFileCount: integerOr(source.textFileCount, 0),
-    observer: sanitizeObserver(source.observer),
+    // `observerBase` is the model/baseline output (persisted as `observer`);
+    // `observer` is the effective snapshot (base + manual overrides).
+    observer,
+    observerBase,
+    snapshotOverrides,
+    snapshotEditedAt,
     recentChanges: sanitizeChanges(source.recentChanges),
     journal: sanitizeJournal(source.journal),
     pressure: sanitizePressure(source.pressure),
-    handoffRecommended: source.handoffRecommended === true,
+    handoffRecommended,
+    handoffRecommendedFromSessionId,
     lastHandoff: sanitizeLastHandoff(source.lastHandoff),
     compactedAt: finiteOrNull(source.compactedAt),
+    excludedSessionIds: sanitizeExcludedSessionIds(source.excludedSessionIds),
   }
 }
 
@@ -425,16 +584,40 @@ export class ObserverEngine {
         scanTruncated: record.scanTruncated,
         fileCount: record.fileCount,
         textFileCount: record.textFileCount,
-        observer: record.observer,
+        // Persist the observer base so older readers still see the model
+        // output; the effective snapshot is rebuilt from base + overrides.
+        observer: record.observerBase,
+        snapshotOverrides: record.snapshotOverrides,
+        snapshotEditedAt: record.snapshotEditedAt,
         recentChanges: record.recentChanges,
         journal: record.journal,
         pressure: record.pressure,
         handoffRecommended: record.handoffRecommended,
+        handoffRecommendedFromSessionId: record.handoffRecommendedFromSessionId,
         lastHandoff: record.lastHandoff,
         compactedAt: record.compactedAt,
+        excludedSessionIds: record.excludedSessionIds,
       }
     }
     return { workspaces }
+  }
+
+  /**
+   * Re-ground stored overrides against the current artifact index after a new
+   * observation commits (or a baseline is replaced). Grounded paths stay,
+   * deleted ones are dropped, a path override that emptied out while the base
+   * still cites paths is dropped, and overrides equal to the fresh base are
+   * removed. `snapshotEditedAt` only clears when overrides become empty; a
+   * surviving override keeps its last user-edit timestamp.
+   */
+  pruneRecordOverrides(record, index, workspacePath) {
+    if (Object.keys(record.snapshotOverrides).length === 0) return false
+    const pruned = pruneOverrides(record.snapshotOverrides, { base: record.observerBase, index, workspacePath })
+    if (isDeepStrictEqual(pruned, record.snapshotOverrides)) return false
+    record.snapshotOverrides = pruned
+    if (Object.keys(pruned).length === 0) record.snapshotEditedAt = null
+    else if (record.snapshotEditedAt === null) record.snapshotEditedAt = Date.now()
+    return true
   }
 
   schedulePersist(delay = 200) {
@@ -729,7 +912,7 @@ export class ObserverEngine {
       record.observationCount += 1
       record.lastObservedAt = at
       record.recentChanges = []
-      record.observer = {
+      record.observerBase = {
         ...emptyObservation(),
         understanding: zh
           ? '工作区目前没有可观测的项目文件产物。项目观测者（预览版）会继续等待项目产出，并在文件出现后基于成果更新判断。'
@@ -739,6 +922,8 @@ export class ObserverEngine {
         generatedAt: at,
         model: null,
       }
+      this.pruneRecordOverrides(record, record.artifactIndex, workspace.path)
+      record.observer = mergeSnapshot(record.observerBase, record.snapshotOverrides)
       record.journal = [...record.journal, {
         at,
         trigger,
@@ -795,7 +980,12 @@ export class ObserverEngine {
     record.fileCount = scan.fileCount
     record.textFileCount = scan.textFileCount
     record.scanTruncated = scan.truncated
-    record.observer = observation
+    record.observerBase = observation
+    // Manual overrides survive automatic observations; their paths are
+    // re-grounded against the fresh index before the effective snapshot is
+    // rebuilt.
+    this.pruneRecordOverrides(record, record.artifactIndex, workspace.path)
+    record.observer = mergeSnapshot(record.observerBase, record.snapshotOverrides)
     record.observationCount += 1
     record.lastObservedAt = observedAt
     // Keep the newest changes first so the panel and handoff never drop the
@@ -875,6 +1065,7 @@ export class ObserverEngine {
   }
 
   updatePressure(record, session, now) {
+    if (!isSessionObserved(record, session.id)) return
     const pressure = this.readPressure(session, true)
     if (pressure === null) return
     record.pressure = {
@@ -883,7 +1074,10 @@ export class ObserverEngine {
       sessionId: session.id,
       compactedAt: record.compactedAt ?? null,
     }
-    if (pressure.ratio >= this.config.pressureThreshold) record.handoffRecommended = true
+    if (pressure.ratio >= this.config.pressureThreshold) {
+      record.handoffRecommended = true
+      record.handoffRecommendedFromSessionId = session.id
+    }
   }
 
   injectionFor(session) {
@@ -930,6 +1124,7 @@ export class ObserverEngine {
           reason: sourceReason,
         }
         record.handoffRecommended = false
+        record.handoffRecommendedFromSessionId = null
         record.lastSessionId = session.id
         record.updatedAt = Date.now()
         this.schedulePersist()
@@ -947,6 +1142,18 @@ export class ObserverEngine {
       if (workspace === undefined) return
       const record = this.workspaces.get(workspace.id)
       if (record === undefined || !record.enabled) return
+      // Excluded conversations are outside the observation scope: their turn,
+      // workspace-change and compaction events are ignored entirely (no scan
+      // scheduling, pressure update, recommendation, or lastSessionId update).
+      // The one exception is turn-end reconciliation of a manual injection:
+      // manual injection is still allowed for excluded conversations, so a
+      // claimed-then-rejected manual message must not leave `injectionPending`
+      // stuck. Reconciliation touches only the runtime pending mark (and
+      // persists it when cleared); no scope-related state is updated.
+      if (!isSessionObserved(record, session.id)) {
+        if (isTurnEnd) this.reconcilePendingInjection(session)
+        return
+      }
       const now = Date.now()
       record.lastSessionId = session.id
       record.updatedAt = now
@@ -962,6 +1169,7 @@ export class ObserverEngine {
         if (event.type === 'compaction/start' || event.type === 'compaction/end' || event.type === 'compaction/summary') {
           record.compactedAt = now
           record.handoffRecommended = true
+          record.handoffRecommendedFromSessionId = session.id
           if (record.pressure !== null) record.pressure.compactedAt = now
           this.updatePressure(record, session, now)
         }
@@ -1001,13 +1209,16 @@ export class ObserverEngine {
       if (workspace === undefined) return decision
       const record = this.workspaces.get(workspace.id)
       if (record === undefined || !record.enabled) return decision
+      // Excluded conversations receive no automatic handoff and trigger no
+      // baseline catch-up scan; manual panel injection stays available.
+      if (!isSessionObserved(record, session.id)) return decision
       if (!this.hasBriefing(record)) {
         this.scheduleObserve(workspace.id, 'new-session', 0)
         return decision
       }
       const now = Date.now()
-      const highPressure = record.handoffRecommended
-        || (record.pressure !== null
+      const highPressure = recommendationActive(record)
+        || (pressureCounts(record)
           && record.pressure.sessionId !== session.id
           && record.pressure.ratio >= this.config.pressureThreshold)
       // Automatic handoff happens for the context-full case the observer was
@@ -1016,9 +1227,7 @@ export class ObserverEngine {
       // can still receive a handoff manually from the panel.
       if (!highPressure) return decision
       const reason = 'pressure'
-      const previousSessionId = record.pressure !== null && record.pressure.sessionId !== session.id
-        ? record.pressure.sessionId
-        : record.lastSessionId !== null && record.lastSessionId !== session.id ? record.lastSessionId : null
+      const previousSessionId = previousConversationId(record, session.id)
       const { message } = buildHandoffMessage({
         state: record,
         workspace: { workspaceId: workspace.id, title: workspace.title, path: workspace.path },
@@ -1137,10 +1346,13 @@ export class ObserverEngine {
     // A recorded pressure figure belongs to the conversation that produced it.
     // Do not show another conversation's pressure as this panel's own reading;
     // the new conversation starts without a pressure figure until it records one.
-    const pressureForView = session === undefined
-      || (record.pressure !== null && record.pressure.sessionId === session.id)
-      ? record.pressure
-      : null
+    // Workspace-only views also hide pressure recorded by an excluded source.
+    let pressureForView = null
+    if (session === undefined) {
+      pressureForView = pressureCounts(record) ? record.pressure : null
+    } else if (record.pressure !== null && record.pressure.sessionId === session.id) {
+      pressureForView = record.pressure
+    }
     return {
       ok: true,
       apiVersion: WIRE_API_VERSION,
@@ -1174,14 +1386,17 @@ export class ObserverEngine {
         risks: record.observer.risks,
         handoff: record.observer.handoff,
         changeSummary: record.observer.changeSummary,
+        modelAdvice: record.observer.modelAdvice,
         model: record.observer.model,
+        snapshotEdit: snapshotEditView(record.snapshotOverrides, record.snapshotEditedAt),
         recentChanges: record.recentChanges,
         journal: record.journal,
         pressure: pressureForView,
         currentPressure: sessionView?.currentPressure ?? null,
-        handoffRecommended: record.handoffRecommended,
+        handoffRecommended: recommendationActive(record),
         lastHandoff: record.lastHandoff,
         session: sessionView,
+        scope: this.buildScopeView(workspace, session, record),
         config: {
           scanIntervalMs: this.config.scanIntervalMs,
           pressureThreshold: this.config.pressureThreshold,
@@ -1206,13 +1421,15 @@ export class ObserverEngine {
     const isNew = this.isNewConversation(session)
     const currentPressure = record.enabled ? this.readPressure(session, false) : null
     const handoffEligible = session.header?.origin === undefined && session.header?.isSeeded !== true
-    const pressureRecommended = record.handoffRecommended
-      || (record.pressure !== null
+    const scopeIncluded = isSessionObserved(record, session.id)
+    const pressureRecommended = recommendationActive(record)
+      || (pressureCounts(record)
         && record.pressure.sessionId !== session.id
         && record.pressure.ratio >= this.config.pressureThreshold)
     const autoHandoffReady = record.enabled
       && this.config.autoHandoff
       && handoffEligible
+      && scopeIncluded
       && this.hasBriefing(record)
       && isNew
       && pressureRecommended
@@ -1220,6 +1437,7 @@ export class ObserverEngine {
       && pending === undefined
     return {
       sessionId: session.id,
+      scopeIncluded,
       handoffInjected: injection !== null,
       handoffInjectedAt: injection?.at ?? null,
       injectionPending: pending !== undefined,
@@ -1228,6 +1446,65 @@ export class ObserverEngine {
       autoHandoffReady,
       isLive: live,
       currentPressure,
+    }
+  }
+
+  /**
+   * Build the observed-conversation scope metadata view.
+   *
+   * Only session ids plus metadata available from Host headers are exposed:
+   * `sessionId`, `createdAt`, `origin` (side/subagent/rewind) and `isSeeded`.
+   * Titles and message content are never read or returned. Ids merge in order:
+   * workspace account, session headers, requested session, then excluded ids
+   * not listed elsewhere (so stale exclusions can be re-included).
+   */
+  buildScopeView(workspace, session, record) {
+    const ids = []
+    const seen = new Set()
+    const add = (value) => {
+      if (typeof value !== 'string' || value === '' || seen.has(value) || ids.length >= MAX_SCOPE_CONVERSATIONS) return
+      seen.add(value)
+      ids.push(value)
+    }
+    try {
+      const account = workspace?.sessionIds
+      if (Array.isArray(account)) {
+        for (const id of account) add(id)
+      }
+    } catch {
+      // A workspace whose session account is unavailable contributes no ids.
+    }
+    const headers = new Map()
+    try {
+      const list = typeof workspace?.getSessionHeaders === 'function' ? workspace.getSessionHeaders() : undefined
+      if (Array.isArray(list)) {
+        for (const header of list) {
+          if (!isRecord(header) || typeof header.id !== 'string' || header.id === '') continue
+          headers.set(header.id, header)
+          add(header.id)
+        }
+      }
+    } catch {
+      // Header metadata is optional; keep the ids already collected.
+    }
+    if (session !== undefined && session !== null) {
+      add(session.id)
+      if (!headers.has(session.id) && isRecord(session.header)) headers.set(session.id, session.header)
+    }
+    for (const id of observedExcludedIds(record)) add(id)
+    const conversations = ids.map((id) => {
+      const header = headers.get(id)
+      const origin = typeof header?.origin === 'string' && VALID_SESSION_ORIGIN.has(header.origin) ? header.origin : null
+      return {
+        sessionId: id,
+        createdAt: finiteOrNull(header?.createdAt),
+        origin,
+        isSeeded: header?.isSeeded === true,
+      }
+    })
+    return {
+      excludedSessionIds: observedExcludedIds(record).slice(),
+      conversations,
     }
   }
 
@@ -1304,6 +1581,262 @@ export class ObserverEngine {
     return this.view(workspace, session)
   }
 
+  /**
+   * Apply a manual snapshot edit or reset.
+   *
+   * Pure state operation: validates the submitted full snapshot (types,
+   * enums, ranges, list limits) and grounds every cited path against the
+   * existing in-memory artifact index. It never calls the model, never scans
+   * the workspace, never reads file contents, and leaves observation counters
+   * and `lastObservedAt` untouched. Invalid input rejects the whole save
+   * atomically.
+   *
+   * Reset clears only manual overrides and `snapshotEditedAt`; a pending
+   * pressure/compaction handoff recommendation (and the session that armed it)
+   * belongs to observation scope and is deliberately left intact.
+   */
+  applySnapshot(input = {}) {
+    const raw = isRecord(input) ? input : {}
+    if (raw.reset !== undefined && typeof raw.reset !== 'boolean') {
+      throw new ObserverError('bad-request', 'reset must be a boolean.', 400)
+    }
+    const reset = raw.reset === true
+    const workspaceId = normalizeTargetId(raw.workspaceId)
+    const sessionId = normalizeTargetId(raw.sessionId)
+    if (workspaceId === undefined && sessionId === undefined) {
+      throw new ObserverError('bad-request', 'sessionId or workspaceId is required.', 400)
+    }
+    if (!reset) {
+      if (raw.snapshot === undefined || raw.snapshot === null) {
+        throw new ObserverError('bad-request', 'snapshot is required unless reset is true.', 400)
+      }
+      if (!isRecord(raw.snapshot)) {
+        throw new ObserverError('bad-request', 'snapshot must be a JSON object.', 400)
+      }
+    }
+    const { workspace, session } = this.resolveTarget({ workspaceId, sessionId })
+    if (workspace === undefined) throw new ObserverError('workspace-not-found', 'Workspace not found.', 404)
+    const record = this.getRecord(workspace)
+    const now = Date.now()
+    if (reset) {
+      // Snapshot reset must not cancel a pending pressure/compaction handoff
+      // recommendation or forget which observed conversation armed it.
+      record.snapshotOverrides = {}
+      record.snapshotEditedAt = null
+      record.observer = mergeSnapshot(record.observerBase, record.snapshotOverrides)
+      record.updatedAt = now
+      this.schedulePersist(50)
+      return this.view(workspace, session)
+    }
+    if (!record.baselineDone) {
+      throw new ObserverError('no-observation-yet', 'Project Observer has not produced an assessment yet.', 409)
+    }
+    let submitted
+    try {
+      submitted = normalizeSnapshotForEdit(raw.snapshot, {
+        index: record.artifactIndex,
+        workspacePath: workspace.path,
+      })
+    } catch (error) {
+      if (error instanceof SnapshotInputError) throw new ObserverError(error.code, error.detail, 400)
+      throw error
+    }
+    const original = normalizeOriginalSnapshot(raw.original)
+    const computed = computeOverrides({
+      base: record.observerBase,
+      currentOverrides: record.snapshotOverrides,
+      submitted,
+      original,
+    })
+    // Defensive re-grounding: every surviving override must still cite paths
+    // present in the current artifact index.
+    const nextOverrides = pruneOverrides(computed, {
+      base: record.observerBase,
+      index: record.artifactIndex,
+      workspacePath: workspace.path,
+    })
+    const changed = !isDeepStrictEqual(nextOverrides, record.snapshotOverrides)
+    if (changed) {
+      record.snapshotOverrides = nextOverrides
+      record.snapshotEditedAt = Object.keys(nextOverrides).length === 0 ? null : now
+    } else if (Object.keys(record.snapshotOverrides).length === 0) {
+      record.snapshotEditedAt = null
+    }
+    record.observer = mergeSnapshot(record.observerBase, record.snapshotOverrides)
+    record.updatedAt = now
+    this.schedulePersist(50)
+    return this.view(workspace, session)
+  }
+
+  /**
+   * Revise one snapshot location (a whole field or one list item) from a user
+   * instruction using a small isolated auxiliary model call.
+   *
+   * The revision prompt receives only the selected location's current value,
+   * the instruction, a bounded workspace header and (for path-bearing targets)
+   * a bounded relative-path index. No scan, schedule or file read happens here,
+   * so `lastObservedAt`, `observationCount` and `artifactIndex` stay untouched.
+   * The model's replacement is validated/grounded against fresh state after the
+   * call (an observation may have committed while the call was in flight), only
+   * the target field override changes, and failures leave state untouched.
+   *
+   * Revising a judgment/outcome field (`understanding`, `milestones`,
+   * `nextSteps`, `risks`) additionally runs one best-effort, file-free metric
+   * re-inference that updates the observer base `progress`/`phase`/`confidence`
+   * and clears stale metric overrides; metric failure never discards the edit.
+   */
+  async reviseSnapshot(input = {}) {
+    const raw = isRecord(input) ? input : {}
+    try {
+      const workspaceId = normalizeTargetId(raw.workspaceId)
+      const sessionId = normalizeTargetId(raw.sessionId)
+      if (workspaceId === undefined && sessionId === undefined) {
+        throw new ObserverError('bad-request', 'sessionId or workspaceId is required.', 400)
+      }
+      const target = normalizeRevisionTarget(raw.target)
+      const instruction = normalizeRevisionInstruction(raw.instruction)
+      const { workspace, session } = this.resolveTarget({ workspaceId, sessionId })
+      if (workspace === undefined) throw new ObserverError('workspace-not-found', 'Workspace not found.', 404)
+      const record = this.getRecord(workspace)
+      if (!record.baselineDone) {
+        throw new ObserverError('no-observation-yet', 'Project Observer has not produced an assessment yet.', 409)
+      }
+      assertRevisionIndex(record.observer, target)
+      const currentValue = target.index === null
+        ? record.observer[target.field]
+        : record.observer[target.field][target.index]
+      const prompt = buildRevisionPrompt({
+        workspace: { title: workspace.title, path: workspace.path },
+        target,
+        currentValue,
+        instruction,
+        artifactIndex: record.artifactIndex,
+        language: this.config.language,
+      })
+      const route = await this.resolveModelRoute(workspace)
+      let rawResponse
+      try {
+        rawResponse = await this.callModel(route, prompt, new AbortController().signal)
+      } catch (error) {
+        throw new ObserverError('revision-failed', errorMessage(error), 500)
+      }
+      if (this.runtime.disposed) {
+        throw new ObserverError('revision-failed', 'Project Observer is shutting down.', 500)
+      }
+      const value = parseRevisionResponse(rawResponse)
+      // Apply to fresh state: an automatic observation may have committed while
+      // the revision model call was in flight.
+      const freshRecord = this.workspaces.get(workspace.id) ?? record
+      assertRevisionIndex(freshRecord.observer, target)
+      const nextFieldValue = normalizeRevisionValue({
+        field: target.field,
+        index: target.index,
+        value,
+        effective: freshRecord.observer,
+        artifactIndex: freshRecord.artifactIndex,
+        workspacePath: workspace.path,
+      })
+      const composed = setSnapshotOverrideField({
+        base: freshRecord.observerBase,
+        currentOverrides: freshRecord.snapshotOverrides,
+        field: target.field,
+        value: nextFieldValue,
+      })
+      const nextOverrides = pruneOverrides(composed, {
+        base: freshRecord.observerBase,
+        index: freshRecord.artifactIndex,
+        workspacePath: workspace.path,
+      })
+      const now = Date.now()
+      const changed = !isDeepStrictEqual(nextOverrides, freshRecord.snapshotOverrides)
+      if (changed) {
+        freshRecord.snapshotOverrides = nextOverrides
+        freshRecord.snapshotEditedAt = Object.keys(nextOverrides).length === 0 ? null : now
+      } else if (Object.keys(freshRecord.snapshotOverrides).length === 0) {
+        freshRecord.snapshotEditedAt = null
+      }
+      freshRecord.observer = mergeSnapshot(freshRecord.observerBase, freshRecord.snapshotOverrides)
+      if (RECOMPUTE_REVISION_FIELDS.includes(target.field)) {
+        await this.recomputeMetrics(freshRecord, workspace, route, instruction)
+      }
+      freshRecord.updatedAt = Date.now()
+      this.schedulePersist(50)
+      return this.view(workspace, session)
+    } catch (error) {
+      if (error instanceof ObserverError) throw error
+      if (error instanceof RevisionError) throw new ObserverError(error.code, error.detail, error.status)
+      if (error instanceof SnapshotInputError) throw new ObserverError(error.code, error.detail, 400)
+      throw error
+    }
+  }
+
+  /**
+   * Best-effort re-inference of the observer-owned metrics after the user
+   * corrected a judgment/outcome field.
+   *
+   * One small isolated model call receives only the bounded user-facing
+   * judgment fields (overall judgment, completed/upcoming outcome titles and
+   * statuses, things to watch), the current metrics, the workspace header and
+   * the user's latest instruction. It never receives file contents, the path
+   * index, keyFiles/modelAdvice/handoff/changeSummary, chat content or scope
+   * metadata. On success the recomputed metrics replace the observer base
+   * metrics and any stale metric overrides are cleared; on failure the warning
+   * is logged and the revision result stays as-is.
+   */
+  async recomputeMetrics(record, workspace, route, instruction) {
+    try {
+      const prompt = buildRecomputePrompt({
+        workspace: { title: workspace.title, path: workspace.path },
+        effective: record.observer,
+        instruction,
+        language: this.config.language,
+      })
+      const rawResponse = await this.callModel(route, prompt, new AbortController().signal)
+      if (this.runtime.disposed) return false
+      const metrics = parseRecomputeResponse(rawResponse)
+      // Apply to fresh state: an observation may have committed while the
+      // re-inference call was in flight.
+      const freshRecord = this.workspaces.get(workspace.id) ?? record
+      const applied = applyRecomputedMetrics({
+        base: freshRecord.observerBase,
+        currentOverrides: freshRecord.snapshotOverrides,
+        effective: freshRecord.observer,
+        metrics,
+      })
+      const overridesChanged = !isDeepStrictEqual(applied.overrides, freshRecord.snapshotOverrides)
+      freshRecord.observerBase = applied.base
+      freshRecord.snapshotOverrides = applied.overrides
+      if (overridesChanged) {
+        if (Object.keys(applied.overrides).length === 0) freshRecord.snapshotEditedAt = null
+        else if (freshRecord.snapshotEditedAt === null) freshRecord.snapshotEditedAt = Date.now()
+      }
+      freshRecord.observer = mergeSnapshot(freshRecord.observerBase, freshRecord.snapshotOverrides)
+      return true
+    } catch (error) {
+      if (this.runtime.disposed) return false
+      this.logWarn('progress re-inference after revision failed', error)
+      return false
+    }
+  }
+
+  /** Replace the workspace's observed-conversation exclusion list. */
+  setScope(input = {}) {
+    const raw = isRecord(input) ? input : {}
+    const workspaceId = normalizeTargetId(raw.workspaceId)
+    const sessionId = normalizeTargetId(raw.sessionId)
+    if (workspaceId === undefined && sessionId === undefined) {
+      throw new ObserverError('bad-request', 'sessionId or workspaceId is required.', 400)
+    }
+    const excludedSessionIds = parseExcludedSessionIds(raw.excludedSessionIds)
+    const { workspace, session } = this.resolveTarget({ workspaceId, sessionId })
+    if (workspace === undefined) throw new ObserverError('workspace-not-found', 'Workspace not found.', 404)
+    const record = this.getRecord(workspace)
+    record.excludedSessionIds = excludedSessionIds
+    record.updatedAt = Date.now()
+    this.schedulePersist(50)
+    return this.view(workspace, session)
+  }
+
   injectNow({ sessionId }) {
     if (typeof sessionId !== 'string' || sessionId === '') {
       throw new ObserverError('bad-request', 'sessionId is required.', 400)
@@ -1322,9 +1855,7 @@ export class ObserverEngine {
     if (!record.enabled) throw new ObserverError('observer-not-enabled', 'Project Observer is not enabled for this workspace.', 409)
     if (!this.hasBriefing(record)) throw new ObserverError('no-observation-yet', 'Project Observer has not produced an assessment yet.', 409)
     const now = Date.now()
-    const previousSessionId = record.pressure !== null && record.pressure.sessionId !== sessionId
-      ? record.pressure.sessionId
-      : record.lastSessionId !== null && record.lastSessionId !== sessionId ? record.lastSessionId : null
+    const previousSessionId = previousConversationId(record, sessionId)
     const { message } = buildHandoffMessage({
       state: record,
       workspace: { workspaceId: workspace.id, title: workspace.title, path: workspace.path },

@@ -1,6 +1,6 @@
 {
   "name": "dsh-project-observer",
-  "version": "1.0.1",
+  "version": "1.2.0",
   "description": "Project Observer — a separate-context project observer for DeepSeek Harness that records artifact progress and hands a grounded, evidence-based briefing to new conversations.",
   "type": "module",
   "license": "MIT",

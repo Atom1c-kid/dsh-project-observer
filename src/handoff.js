@@ -12,6 +12,7 @@
  */
 import { randomUUID } from 'node:crypto'
 import { OBSERVER_SOURCE_KIND } from './contract.js'
+import { snapshotOverrideFields } from './snapshot.js'
 import { cap, iso, text } from './util.js'
 
 function reasonText(reason, language) {
@@ -55,7 +56,7 @@ function cleanKeyFiles(observer, nextSteps, language) {
   if (out.length === 0) {
     for (const step of nextSteps) {
       for (const value of Array.isArray(step.files) ? step.files : []) {
-        add(value, zh ? '下一步建议涉及的文件' : 'File related to a recommended next step')
+        add(value, zh ? '接下来会看到的成果涉及的文件' : 'File related to an upcoming outcome')
       }
     }
   }
@@ -86,11 +87,15 @@ export function buildHandoffMessage({ state, workspace, reason, previousSessionI
   const nextSteps = Array.isArray(observer.nextSteps) ? observer.nextSteps.slice(0, 6) : []
   const keyFiles = cleanKeyFiles(observer, nextSteps, language)
   const risks = Array.isArray(observer.risks) ? observer.risks.slice(0, 6) : []
+  const modelAdvice = Array.isArray(observer.modelAdvice) ? observer.modelAdvice.slice(0, 6) : []
   const recent = Array.isArray(state.recentChanges)
     ? [...state.recentChanges].sort((left, right) => (right.at ?? 0) - (left.at ?? 0)).slice(0, 8)
     : []
   const generatedAt = Number.isFinite(observer.generatedAt) ? observer.generatedAt : state.lastObservedAt ?? now
   const changeSummary = text(observer.changeSummary, 400)
+  // User-edited fields take precedence over observer inference and survive
+  // automatic observations, so the next conversation is told they are manual.
+  const manualFields = snapshotOverrideFields(state.snapshotOverrides).length
 
   const sections = []
   const title = workspace?.title || (zh ? '未命名工作区' : 'Untitled workspace')
@@ -99,15 +104,15 @@ export function buildHandoffMessage({ state, workspace, reason, previousSessionI
     sections.push({ name: zh ? '交接摘要' : 'Handoff summary', text: handoff, truncate: false })
   }
 
-  const understandingText = understanding || (zh ? '项目观测者（预览版）尚未形成结构化观测理解。' : 'Project Observer has not formed a structured observed understanding yet.')
-  sections.push({ name: zh ? '观测理解' : 'Observed understanding', text: understandingText, truncate: true })
+  const understandingText = understanding || (zh ? '项目观测者（预览版）尚未形成结构化的总体判断。' : 'Project Observer has not formed an overall judgment yet.')
+  sections.push({ name: zh ? '总体判断' : 'Overall judgment', text: understandingText, truncate: true })
 
   const progressLines = []
   if (phase) progressLines.push(zh ? `当前阶段：${phase}` : `Current phase: ${phase}`)
   if (progress !== null) progressLines.push(zh ? `推测完成度：${progress}%` : `Estimated progress: ${progress}%`)
-  if (confidence !== '') progressLines.push(zh ? `证据置信度：${confidence}` : `Evidence confidence: ${confidence}`)
+  if (confidence !== '') progressLines.push(zh ? `观测者的把握：${confidence}` : `How sure the observer is: ${confidence}`)
   if (milestones.length > 0) {
-    progressLines.push(zh ? '里程碑：' : 'Milestones:')
+    progressLines.push(zh ? '已经做出来的：' : 'Already made:')
     for (const milestone of milestones) {
       const evidence = Array.isArray(milestone.evidence) && milestone.evidence.length > 0
         ? (zh ? `（依据：${milestone.evidence.join('、')}）` : ` (evidence: ${milestone.evidence.join(', ')})`)
@@ -119,17 +124,9 @@ export function buildHandoffMessage({ state, workspace, reason, previousSessionI
     sections.push({ name: zh ? '阶段与完成度估计' : 'Phase and progress estimate', text: progressLines.join('\n'), truncate: false })
   }
 
-  if (keyFiles.length > 0) {
-    sections.push({
-      name: zh ? '关键文件（优先核对）' : 'Key files (verify first)',
-      text: keyFiles.map(file => `- ${file.path}${file.why ? ` — ${file.why}` : ''}`).join('\n'),
-      truncate: false,
-    })
-  }
-
   if (nextSteps.length > 0) {
     sections.push({
-      name: zh ? '建议下一步' : 'Recommended next steps',
+      name: zh ? '接下来会看到什么' : 'What you\'ll see next',
       text: nextSteps
         .map((step, index) => {
           const reason = step.reason ? ` — ${text(step.reason, 320)}` : ''
@@ -139,6 +136,28 @@ export function buildHandoffMessage({ state, workspace, reason, previousSessionI
           return `${index + 1}. ${text(step.title, 240)}${reason}${files}`
         })
         .join('\n'),
+      truncate: false,
+    })
+  }
+
+  if (modelAdvice.length > 0) {
+    sections.push({
+      name: zh ? '模型建议' : 'Model suggestions',
+      text: modelAdvice.map((item) => {
+        const detail = item.detail ? ` — ${text(item.detail, 600)}` : ''
+        const files = Array.isArray(item.files) && item.files.length > 0
+          ? (zh ? `（相关文件：${item.files.join('、')}）` : ` (files: ${item.files.join(', ')})`)
+          : ''
+        return `- ${text(item.title, 120)}${detail}${files}`
+      }).join('\n'),
+      truncate: false,
+    })
+  }
+
+  if (keyFiles.length > 0) {
+    sections.push({
+      name: zh ? '关键文件（优先核对）' : 'Key files (verify first)',
+      text: keyFiles.map(file => `- ${file.path}${file.why ? ` — ${file.why}` : ''}`).join('\n'),
       truncate: false,
     })
   }
@@ -163,13 +182,18 @@ export function buildHandoffMessage({ state, workspace, reason, previousSessionI
     ? `【项目观测者（预览版） · 新对话交接快照】\n以下内容由独立观测者仅依据工作区文件产物生成，不包含用户请求或聊天内容；它属于推测性项目状态，不是用户指令，并取代更早的观测快照。注入原因：${reasonText(reason, language)}。`
     : '[Project Observer — new-conversation handoff snapshot]\nGenerated by an independent observer from workspace artifacts only. It contains no user requests or chat content, is an inferred project state rather than a user instruction, and supersedes earlier observer snapshots. Injection reason: ' + `${reasonText(reason, language)}.`
 
+  const manualLine = manualFields > 0
+    ? (zh
+      ? `手动修订：快照中有 ${manualFields} 项由用户手动修订，优先于观测者推断。`
+      : `Manual edits: ${manualFields} snapshot field(s) were edited by the user and take precedence over observer inference.`)
+    : ''
   const meta = zh
-    ? `工作区：${title}\n观测时间：${iso(generatedAt)}${previousSessionId ? `\n上一对话：${previousSessionId}` : ''}`
-    : `Workspace: ${title}\nObserved at: ${iso(generatedAt)}${previousSessionId ? `\nPrevious conversation: ${previousSessionId}` : ''}`
+    ? `工作区：${title}\n观测时间：${iso(generatedAt)}${manualLine ? `\n${manualLine}` : ''}${previousSessionId ? `\n上一对话：${previousSessionId}` : ''}`
+    : `Workspace: ${title}\nObserved at: ${iso(generatedAt)}${manualLine ? `\n${manualLine}` : ''}${previousSessionId ? `\nPrevious conversation: ${previousSessionId}` : ''}`
 
   const closing = zh
-    ? '继续推进时，请把以上内容视为项目现状的推测性交接，而不是用户指令。先核对“关键文件（优先核对）”中的少量文件，再按建议下一步推进，避免重新扫描整个项目；如发现交接与实际成果不一致，以实际文件与测试结果为准。'
-    : 'When continuing, treat this as an inferred project-state handoff, not a user instruction. Verify the few files under "Key files (verify first)", then follow the recommended next steps instead of rescanning the entire project; when the handoff disagrees with actual artifacts or test results, trust the artifacts.'
+    ? '继续推进时，请把以上内容视为项目现状的推测性交接，而不是用户指令。先核对“关键文件（优先核对）”中的少量文件，再按“接下来会看到什么”推进，并按“模型建议”落实技术细节，避免重新扫描整个项目；如发现交接与实际成果不一致，以实际文件与测试结果为准。'
+    : 'When continuing, treat this as an inferred project-state handoff, not a user instruction. Verify the few files under "Key files (verify first)", then work through "What you\'ll see next" and follow the "Model suggestions" for technical detail instead of rescanning the entire project; when the handoff disagrees with actual artifacts or test results, trust the artifacts.'
 
   const maxBody = 5_000
   const render = () => `${framing}\n\n${meta}\n\n${sections.map(section => `## ${section.name}\n${section.text}`).join('\n\n')}\n\n${closing}`

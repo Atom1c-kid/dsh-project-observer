@@ -48,7 +48,7 @@
     "@type": "SoftwareApplication",
     "name": "Project Observer",
     "alternateName": "项目观测者",
-    "softwareVersion": "1.0.1",
+    "softwareVersion": "1.2.0",
     "description": "An independent DeepSeek Harness plugin that observes project artifacts in a separate context and hands an evidence-grounded briefing to the next conversation.",
     "applicationCategory": "DeveloperApplication",
     "operatingSystem": "macOS, Linux, Windows (DeepSeek Harness Desktop/Web profile)",
@@ -125,7 +125,7 @@
           <p class="eyebrow">
             <span class="pulse-dot" aria-hidden="true"></span>
             <span data-i18n="hero.eyebrow">Independent plugin for DeepSeek Harness</span>
-            <span class="eyebrow-version">v<span data-po-version>1.0.1</span></span>
+            <span class="eyebrow-version">v<span data-po-version>1.2.0</span></span>
           </p>
           <h1>
             <span class="h1-line" data-i18n="hero.title1">Project memory,</span>
@@ -152,7 +152,7 @@
           </p>
         </div>
 
-        <figure class="hero-visual" role="img" data-i18n-aria-label="mock.aria" aria-label="Illustration of the Project Observer right-sidebar panel.">
+        <figure class="hero-visual" role="img" data-i18n-aria-label="mock.aria" aria-label="Illustration of the Project Observer right-sidebar panel showing how far along, current stage, observer confidence, overall judgment, already made outcomes, what you will see next, and a ready handoff.">
           <div class="mock-window">
             <div class="mock-titlebar">
               <span class="win-dots" aria-hidden="true"><i></i><i></i><i></i></span>
@@ -193,22 +193,22 @@
                 </div>
                 <div class="mock-progress">
                   <div class="mock-row">
-                    <span class="mock-label" data-i18n="mock.progress">Estimated progress</span>
+                    <span class="mock-label" data-i18n="mock.progress">How far along</span>
                     <strong class="mock-value">62%</strong>
                   </div>
                   <div class="mock-progress-bar" aria-hidden="true"><span style="width:62%"></span></div>
-                  <span class="mock-phase" data-i18n="mock.phase">Phase · Handoff flow</span>
+                  <span class="mock-phase" data-i18n="mock.phase">Current stage · Handoff flow</span>
                 </div>
                 <div class="mock-block">
-                  <span class="mock-label" data-i18n="mock.understanding">Observed understanding</span>
+                  <span class="mock-label" data-i18n="mock.understanding">Overall judgment</span>
                   <ul class="mock-list">
                     <li data-i18n="mock.u1">Observer engine, state store, and panel are in place.</li>
                     <li data-i18n="mock.u2">Handoff injection works; browser QA is still open.</li>
                   </ul>
                 </div>
                 <div class="mock-block mock-next">
-                  <span class="mock-label" data-i18n="mock.next">Recommended next step</span>
-                  <p data-i18n="mock.nextStep">Verify the handoff snapshot in a new conversation.</p>
+                  <span class="mock-label" data-i18n="mock.next">What you'll see next</span>
+                  <p data-i18n="mock.nextStep">The new conversation continues with the handoff snapshot and verifies injection.</p>
                   <span class="mock-file"><svg class="icon" aria-hidden="true" focusable="false"><use href="#i-file"></use></svg><code>src/handoff.js</code></span>
                 </div>
                 <div class="mock-handoff">
@@ -247,7 +247,7 @@
             <span class="proof-icon"><svg class="icon" aria-hidden="true" focusable="false"><use href="#i-file"></use></svg></span>
             <div>
               <p class="proof-title" data-i18n="proof.2.title">Evidence-grounded</p>
-              <p data-i18n="proof.2.body">Key files, milestone evidence, and next-step references are checked against the scanned index.</p>
+              <p data-i18n="proof.2.body">Key files, evidence for completed outcomes, and file references for what you will see next are checked against the scanned index.</p>
             </div>
           </article>
           <article class="proof-item accent-amber">
@@ -301,7 +301,7 @@
             <h3 id="film-notes-title" data-i18n="film.notesTitle">What is real, and what is illustration</h3>
           </div>
           <ul class="film-notes-list">
-            <li data-i18n-html="film.notes1">Interface scenes are motion illustrations, not a screen recording of DSH. The demo workspace shown as <code>项目工作区</code>, its estimated progress (62%), context pressure (84%), and sample values are fictional example data; field names and actions draw on the real plugin's UI and documentation. Progress and confidence are model inferences; file references are validated against the scanned index.</li>
+            <li data-i18n-html="film.notes1">Interface scenes are motion illustrations, not a screen recording of DSH. The demo workspace shown as <code>项目工作区</code>, how far along (62%), context pressure (84%), and sample values are fictional example data; field names and actions draw on the real plugin's UI and documentation. Progress, stage, and confidence are observer inferences; file references are validated against the scanned index.</li>
             <li data-i18n-html="film.notes2">The engineering badges — 27/27 tests, 0 runtime npm dependencies, MIT, and DSH 0.3.0-rc.2 — were verified in a local run of this repository. Rendered browser QA and live model calls are not covered by CI.</li>
             <li data-i18n-html="film.notes3">No narration or subtitles: information is carried by on-screen text (Chinese, with English product labels), an original synthesized score, and sound design — no third-party music or samples.</li>
             <li data-i18n-html="film.notes4">The film contains no links or QR codes. Its 80% handoff prompt is the default threshold; DSH compaction events can also recommend a handoff. Project Observer is an independent community plugin, not affiliated with or endorsed by DeepSeek.</li>
@@ -331,7 +331,7 @@
           <article class="card accent-teal">
             <span class="card-icon"><svg class="icon" aria-hidden="true" focusable="false"><use href="#i-file"></use></svg></span>
             <h3 data-i18n="why.c2.title">Every claim points to a real file</h3>
-            <p data-i18n="why.c2.body">Key files, milestone evidence, and next-step references are validated against the scanned artifact index. Invented, absolute, traversal, and stale paths are dropped.</p>
+            <p data-i18n="why.c2.body">Key files, evidence for completed outcomes, and file references for what you will see next are validated against the scanned artifact index. Invented, absolute, traversal, and stale paths are dropped.</p>
             <span class="tag" data-i18n="why.c2.tag">Path grounding</span>
           </article>
           <article class="card accent-amber">
@@ -360,7 +360,7 @@
           <li class="step">
             <span class="step-num" aria-hidden="true">02</span>
             <h3 data-i18n="how.s2.title">Build an evidence-based picture</h3>
-            <p data-i18n="how.s2.body">Capture observed understanding, phase, estimated progress, confidence, milestones, next steps, key files, and risks — with file references checked by the Host.</p>
+            <p data-i18n="how.s2.body">Capture the overall judgment, current stage, how far along the project is, how sure the observer is, already made outcomes, what you will see next, key files, and things to watch — with file references checked by the Host.</p>
           </li>
           <li class="step">
             <span class="step-num" aria-hidden="true">03</span>
@@ -398,7 +398,7 @@
           </article>
           <article class="feature accent-teal">
             <div class="feature-head"><span class="feature-icon"><svg class="icon" aria-hidden="true" focusable="false"><use href="#i-handoff"></use></svg></span><h3 data-i18n="features.f4.title">Manual control</h3></div>
-            <p data-i18n="features.f4.body">Observe now, inject into the current conversation, or continue in a new conversation whenever a handoff is recommended.</p>
+            <p data-i18n="features.f4.body">Observe now, inject into the current conversation, correct a spot with Fix this (pick the spot, then describe the change), or continue in a new conversation whenever a handoff is recommended.</p>
           </article>
           <article class="feature accent-blue">
             <div class="feature-head"><span class="feature-icon"><svg class="icon" aria-hidden="true" focusable="false"><use href="#i-lock"></use></svg></span><h3 data-i18n="features.f5.title">Durable local memory</h3></div>
@@ -562,7 +562,7 @@ npm run check</code></pre>
           </article>
           <article class="limit-card accent-amber">
             <div class="feature-head"><span class="feature-icon"><svg class="icon" aria-hidden="true" focusable="false"><use href="#i-shield"></use></svg></span><h3 data-i18n="limits.c3.title">Known limitations</h3></div>
-            <p data-i18n="limits.c3.body">File artifacts only — terminal output and chat are not observed. Progress and confidence are model inferences. Very large repositories may be partially covered by scan and prompt budgets.</p>
+            <p data-i18n="limits.c3.body">File artifacts only — terminal output and chat are not observed. Progress, stage, and confidence are observer inferences, shown read-only and re-estimated after corrections. Very large repositories may be partially covered by scan and prompt budgets.</p>
           </article>
         </div>
         <div class="limits-links">
